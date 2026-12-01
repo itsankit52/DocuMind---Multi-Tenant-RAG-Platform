@@ -155,7 +155,9 @@ services:
     dockerfilePath: ./Dockerfile.api
     # dockerContext defaults to rootDir (backend) — correct for this Dockerfile
     healthCheckPath: /health/ready
-    maxShutdownDelaySeconds: 60    # > SHUTDOWN_TIMEOUT_MS (20s) + SSE drain
+    # maxShutdownDelaySeconds is not supported on the free plan; Render's default
+    # 30s shutdown delay still exceeds SHUTDOWN_TIMEOUT_MS (20s). Re-add
+    # `maxShutdownDelaySeconds: 60` when upgrading to a paid plan.
     buildFilter:
       paths:
         - backend/**
@@ -184,7 +186,6 @@ services:
   - type: web
     name: documind-frontend
     runtime: static
-    region: oregon
     rootDir: frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: ./dist
