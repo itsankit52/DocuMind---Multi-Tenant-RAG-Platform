@@ -44,7 +44,11 @@ const DEFAULT_CHECKS = {
       await client.ping();
     },
   },
-  rabbitmq: { required: true, run: () => require('../queue/rabbitmq.service').connect() },
+  // required: false — the API publishes via the transactional outbox (document.service.js) and
+  // falls back gracefully when the broker is unreachable. The worker owns the persistent
+  // RabbitMQ connection; on CloudAMQP free tier (1-connection limit) marking this required
+  // would cause the API to return 503 on /health/ready whenever the worker holds the connection.
+  rabbitmq: { required: false, run: () => require('../queue/rabbitmq.service').connect() },
   minio: {
     required: true,
     run: async () => {

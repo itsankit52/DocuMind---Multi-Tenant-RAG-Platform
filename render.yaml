@@ -1,0 +1,241 @@
+# DocuMind — Render Blueprint
+#
+# Free-tier deployment (₹0): API (free, sleeps after 15 min idle), frontend (static, free),
+# PostgreSQL (free), Key Value (free). The background WORKER IS NOT DEFINED HERE because
+# Render background workers require a paid plan — see the commented worker block at the
+# bottom and docs/render-deploy.md for the two worker options:
+#   A) Uncomment the worker block after approving a paid plan (Starter, $7/mo).
+#   B) Run the worker on your own always-on machine (₹0) — see Phase 7 report.
+#
+# No secrets are stored in this file: JWT/cookie secrets are auto-generated,
+# everything else is entered in the Render Dashboard when prompted (sync: false).
+#
+# Subdomain note: Render derives the public URL from the service name by default:
+#   documind-api.onrender.com, documind-frontend.onrender.com
+# If you change the service names or add custom domains, update CORS_ORIGIN,
+# APP_BASE_URL, and VITE_API_BASE_URL to match.
+
+previews:
+  generation: 'off'
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Environment groups — values shared by the API (and the worker, if enabled)
+# ─────────────────────────────────────────────────────────────────────────────
+envVarGroups:
+
+  # Secrets: auto-generated or prompted once in the Dashboard, shared by all services
+  # that reference this group. NEVER commit real values here.
+  - name: documind-secrets
+    envVars:
+      # Auth — generated once (base64, 256-bit ≈ 44 chars; ≥32 required by env.js)
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: COOKIE_SECRET
+        generateValue: true
+
+      # CloudAMQP (RabbitMQ) — from your CloudAMQP instance page.
+      # RABBITMQ_URL must be the amqps:// (TLS) URL. The guest:guest default is
+      # rejected by the backend in production.
+      - key: RABBITMQ_URL
+        sync: false
+      - key: RABBITMQ_USER
+        sync: false
+      - key: RABBITMQ_PASSWORD
+        sync: false
+      - key: RABBITMQ_HOST
+        sync: false
+      - key: RABBITMQ_PORT
+        sync: false
+
+      # Backblaze B2 (S3-compatible document storage)
+      - key: MINIO_ENDPOINT
+        sync: false
+      - key: MINIO_ACCESS_KEY
+        sync: false
+      - key: MINIO_SECRET_KEY
+        sync: false
+
+      # Qdrant Cloud (vector search)
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+
+      # Ollama — reachable from Render. If Ollama runs on your own machine it must
+      # be exposed through a secure tunnel (e.g. Cloudflare Tunnel), NOT a raw
+      # port-forward: Ollama has no authentication.
+      - key: OLLAMA_BASE_URL
+        sync: false
+
+      # PostgreSQL login passwords, applied by `node migrate.js` (migrations 012/013
+      # created the roles with no usable password). Keep copies of these values.
+      - key: DB_API_PASSWORD
+        sync: false
+      - key: DB_WORKER_PASSWORD
+        sync: false
+
+      # Least-privilege database URLs (Phase B hardening — see docs/render-deploy.md).
+      # Initially leave DATABASE_URL to the fromDatabase owner reference on the API
+      # service below; after running migrations, paste the documind_api /
+      # documind_worker login URLs here and redeploy.
+      # DATABASE_URL / WORKER_DATABASE_URL are set per-service, not here, because
+      # the API and the worker use different logins.
+
+  # Non-secret runtime configuration shared by API and worker
+  - name: documind-config
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: '1'                 # Render terminates TLS + one proxy hop
+      - key: COOKIE_SAME_SITE
+        value: 'None'             # api/frontend are different *.onrender.com origins
+      - key: MINIO_PORT
+        value: '443'
+      - key: MINIO_USE_SSL
+        value: 'true'
+      - key: MINIO_REGION
+        sync: false                # B2 region code, e.g. us-west-004 (matches MINIO_ENDPOINT)
+      - key: MINIO_BUCKET
+        value: documind-documents
+      - key: QDRANT_COLLECTION
+        value: documind_chunks
+      - key: OLLAMA_EMBEDDING_MODEL
+        value: nomic-embed-text
+      - key: OLLAMA_LLM_MODEL
+        value: 'llama3.2:1b'
+      - key: EMBEDDING_DIMENSION
+        value: '768'
+      - key: OLLAMA_TIMEOUT_MS
+        value: '120000'
+      - key: HEALTH_CHECK_TIMEOUT_MS
+        value: '5000'              # cold-start dependencies need more than the 2s default
+      - key: SHUTDOWN_TIMEOUT_MS
+        value: '20000'
+      - key: LOG_LEVEL
+        value: info
+      - key: LOG_FORMAT
+        value: json
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Render PostgreSQL — owner URL (superuser). Used for migrations initially;
+# see docs/render-deploy.md Phase B for switching the app to least-privilege
+# logins (documind_api / documind_worker).
+# External access is blocked: migrations run in the API service's Render Shell
+# (internal network).
+# ─────────────────────────────────────────────────────────────────────────────
+databases:
+  - name: documind-db
+    databaseName: documind
+    plan: free
+    ipAllowList: []               # no external connections — Shell/migrate use the internal URL
+
+services:
+
+  # ── Redis-compatible Key Value (free: no persistence — safe, see Phase 6) ──
+  - type: keyvalue
+    name: documind-redis
+    plan: free
+    region: oregon
+    maxmemoryPolicy: allkeys-lru  # every key has a TTL; eviction is safe
+    persistenceMode: 'off'
+    ipAllowList:                  # block all external access (internal URL only)
+      - source: 0.0.0.0/32
+        description: block-external
+
+  # ── Backend API (free plan: sleeps after 15 min idle; upgrade to Starter when ready) ──
+  - type: web
+    name: documind-api
+    runtime: docker
+    region: oregon
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile.api
+    # dockerContext defaults to rootDir (backend) — correct for this Dockerfile
+    healthCheckPath: /health/ready
+    maxShutdownDelaySeconds: 60    # > SHUTDOWN_TIMEOUT_MS (20s) + SSE drain
+    buildFilter:
+      paths:
+        - backend/**
+    envVars:
+      # Owner URL from the managed database (Phase A / migrations). Replace with the
+      # documind_api login URL (sync: false) after the Phase B hardening step.
+      - key: DATABASE_URL
+        fromDatabase:
+          name: documind-db
+          property: connectionString
+      # Internal Key Value URL: redis://red-xxxx:6379 (unauthenticated, private network)
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: documind-redis
+          property: connectionString
+      # Frontend origin — must match the static site's actual URL (or custom domain)
+      - key: CORS_ORIGIN
+        value: https://documind-frontend.onrender.com
+      - key: APP_BASE_URL
+        value: https://documind-frontend.onrender.com
+      - fromGroup: documind-config
+      - fromGroup: documind-secrets
+
+  # ── Frontend (static, free) ─────────────────────────────────────────────────
+  - type: web
+    name: documind-frontend
+    runtime: static
+    region: oregon
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    buildFilter:
+      paths:
+        - frontend/**
+    # SPA fallback: every non-asset path serves index.html so React Router
+    # handles /invite, /chat/:id, /settings/... on direct load and refresh.
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      # Baked into the JS bundle at build time. Must be the API's PUBLIC URL
+      # (not /api): the static site and the API are on different subdomains.
+      - key: VITE_API_BASE_URL
+        value: https://documind-api.onrender.com/api
+      - key: VITE_PUBLIC_APP_URL
+        value: https://documind-frontend.onrender.com
+      - key: NODE_VERSION
+        value: '22'
+
+  # ── Background worker — PAID (Starter, ~$7/mo). UNCOMMENT ONLY AFTER APPROVAL.
+  #    For the ₹0 path, run the worker on your own machine instead (docs/render-deploy.md),
+  #    or enable this block and delete the home deployment.
+  #
+  # - type: worker
+  #   name: documind-worker
+  #   runtime: docker
+  #   region: oregon
+  #   plan: starter
+  #   rootDir: backend
+  #   dockerfilePath: ./Dockerfile.api
+  #   dockerCommand: node src/worker.js     # overrides the Dockerfile CMD (server.js)
+  #   maxShutdownDelaySeconds: 60            # worker force-exits at 25s; headroom for drain
+  #   buildFilter:
+  #     paths:
+  #       - backend/**
+  #   envVars:
+  #     - key: DATABASE_URL
+  #       fromDatabase:
+  #         name: documind-db
+  #         property: connectionString
+  #     # documind_worker login (set after Phase B; before that, the owner URL above
+  #     # is used as the fallback — the transitional state migration 012 documents)
+  #     - key: WORKER_DATABASE_URL
+  #       sync: false
+  #     - key: REDIS_URL
+  #       fromService:
+  #         type: keyvalue
+  #         name: documind-redis
+  #         property: connectionString
+  #     - fromGroup: documind-config
+  #     - fromGroup: documind-secrets

@@ -9,9 +9,15 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY index.html vite.config.js ./
 COPY src ./src
-# Same-origin API path; never a localhost URL.
+# API base URL.  Set to the full API origin when frontend and API are on different domains
+# (Render default subdomains).  Leave as /api when both are served through the same Nginx.
 ARG VITE_API_BASE_URL=/api
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+# Optional: canonical frontend origin used to build invitation links when the backend's
+# APP_BASE_URL is unset.  Must be an https origin in production, e.g.
+# https://documind-web.onrender.com.  Leave blank to rely on the backend's APP_BASE_URL.
+ARG VITE_PUBLIC_APP_URL=
+ENV VITE_PUBLIC_APP_URL=${VITE_PUBLIC_APP_URL}
 RUN npm run build
 
 FROM nginx:1.27-alpine AS runtime
