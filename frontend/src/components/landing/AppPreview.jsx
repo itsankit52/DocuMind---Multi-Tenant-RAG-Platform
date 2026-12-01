@@ -62,7 +62,7 @@ function AppShell({ active, height, children }) {
       </div>
       <div className="app-main">
         <div className="app-header">
-          <ol className="crumbs"><li>NiXAt Tech <Icon name="chevronRight" size={14} /></li><li><span aria-current="page">{active}</span></li></ol>
+          <ol className="crumbs"><li>NixAt Tech <Icon name="chevronRight" size={14} /></li><li><span aria-current="page">{active}</span></li></ol>
           <span className="badge badge-role badge-role-admin">Admin</span>
         </div>
         <div className="main">{children}</div>

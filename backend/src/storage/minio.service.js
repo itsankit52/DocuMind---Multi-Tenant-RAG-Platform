@@ -5,6 +5,7 @@ class MinioService {
   constructor() {
     this.client = new Minio.Client({
       endPoint: env.MINIO_ENDPOINT,
+      region: env.MINIO_REGION,
       port: env.MINIO_PORT,
       useSSL: env.MINIO_USE_SSL,
       accessKey: env.MINIO_ACCESS_KEY,

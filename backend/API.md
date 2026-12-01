@@ -49,11 +49,11 @@ The server **always** derives `organization_id` from this header combined with y
 
 ### RBAC Roles
 
-| Role | Permissions |
-|---|---|
-| `admin` | Full access — create, read, update, delete |
+| Role     | Permissions                                                     |
+| -------- | --------------------------------------------------------------- |
+| `admin`  | Full access — create, read, update, delete                      |
 | `member` | Create, read, update, delete (same as admin for most resources) |
-| `viewer` | Read-only (some create operations also permitted) |
+| `viewer` | Read-only (some create operations also permitted)               |
 
 ### Success Response Shape
 
@@ -193,7 +193,10 @@ Return the currently authenticated user's profile.
   "status": "success",
   "data": {
     "user": {
-      "id": "uuid", "email": "...", "fullName": "...", "status": "active",
+      "id": "uuid",
+      "email": "...",
+      "fullName": "...",
+      "status": "active",
       "authMethods": { "password": true, "google": false }
     },
     "organizations": [],
@@ -208,11 +211,11 @@ Return the currently authenticated user's profile.
 
 Browser redirects, not XHR. Setup: `docs/DEPLOYMENT.md` § Google sign-in.
 
-| Route | Description |
-|---|---|
-| `GET /api/auth/google` | Starts sign-in/sign-up: creates one-time state (Redis, 10 min), nonce and PKCE verifier, sets the HttpOnly `documind_oauth_binding` cookie, `302` to Google |
+| Route                           | Description                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/auth/google`          | Starts sign-in/sign-up: creates one-time state (Redis, 10 min), nonce and PKCE verifier, sets the HttpOnly `documind_oauth_binding` cookie, `302` to Google                                                                                                                                                                                                 |
 | `GET /api/auth/google/callback` | Google's redirect target. Verifies state + binding cookie (one-time), exchanges the code, verifies the ID token (signature, issuer, audience, expiry, nonce, `email_verified`). On success sets the normal `accessToken`/`refreshToken` cookies. Always `302` to `APP_BASE_URL/auth/google/complete?status=signed_in\|signed_up\|linked` or `?error=<code>` |
-| `POST /api/auth/google/link` | Auth required. Body `{ "password": "..." }` (current password). `200 { url }` to send the browser to Google for linking; `401` wrong password; `409` already linked; `503` not configured |
+| `POST /api/auth/google/link`    | Auth required. Body `{ "password": "..." }` (current password). `200 { url }` to send the browser to Google for linking; `401` wrong password; `409` already linked; `503` not configured                                                                                                                                                                   |
 
 Error codes: `not_configured`, `unavailable`, `cancelled`, `google_error`, `invalid_request`,
 `invalid_state`, `expired_state`, `code_exchange_failed`, `id_token_invalid`, `email_missing`,
@@ -234,7 +237,7 @@ Create a new organization. The creating user automatically becomes an `admin` me
 
 ```json
 {
-  "name": "Acme Corp",
+  "name": "NiXAtorp",
   "slug": "acme-corp"
 }
 ```
@@ -263,7 +266,12 @@ List all organizations the authenticated user is a member of.
   "status": "success",
   "data": {
     "organizations": [
-      { "organization_id": "uuid", "name": "Acme Corp", "slug": "acme-corp", "role": "admin" }
+      {
+        "organization_id": "uuid",
+        "name": "NiXAtorp",
+        "slug": "acme-corp",
+        "role": "admin"
+      }
     ]
   }
 }
@@ -284,6 +292,7 @@ Upload a document (PDF or DOCX). Triggers async processing pipeline.
 **Request:** `multipart/form-data` with field `file`.
 
 **Constraints:**
+
 - Max file size: `MAX_FILE_SIZE_MB` (default 10 MB)
 - Accepted types: `application/pdf`, `application/vnd.openxmlformats-officedocument.wordprocessingml.document`
 
@@ -436,11 +445,11 @@ Execute a single-turn RAG question against the organization's indexed documents.
 }
 ```
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `question` | string | ✅ | User question (max `RAG_MAX_QUESTION_LENGTH` chars) |
-| `topK` | number | ❌ | Number of document chunks to retrieve (default: `RAG_TOP_K`) |
-| `scoreThreshold` | number | ❌ | Minimum similarity score (default: `RAG_SCORE_THRESHOLD`) |
+| Field            | Type   | Required | Description                                                  |
+| ---------------- | ------ | -------- | ------------------------------------------------------------ |
+| `question`       | string | ✅       | User question (max `RAG_MAX_QUESTION_LENGTH` chars)          |
+| `topK`           | number | ❌       | Number of document chunks to retrieve (default: `RAG_TOP_K`) |
+| `scoreThreshold` | number | ❌       | Minimum similarity score (default: `RAG_SCORE_THRESHOLD`)    |
 
 **Response `200`:**
 
@@ -469,6 +478,7 @@ Execute a single-turn RAG question against the organization's indexed documents.
 ```
 
 **Security notes:**
+
 - `organizationId` in request body is ignored — tenant derived from `X-Organization-Id` header only
 - Raw embeddings, system prompts, and internal Qdrant payloads are never returned
 
@@ -492,9 +502,9 @@ Create a new conversation.
 }
 ```
 
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `title` | string | ❌ | Conversation title (max 255 chars, defaults to `"New Chat"`) |
+| Field   | Type   | Required | Description                                                  |
+| ------- | ------ | -------- | ------------------------------------------------------------ |
+| `title` | string | ❌       | Conversation title (max 255 chars, defaults to `"New Chat"`) |
 
 > `organizationId` in the request body is **ignored**. The organization is always determined from `X-Organization-Id`.
 
@@ -600,6 +610,7 @@ Get a single conversation and its complete message history.
 ```
 
 **Errors:**
+
 - `404` — Conversation not found or belongs to another organization (indistinguishable by design — no info leak)
 
 ---
@@ -618,9 +629,9 @@ Rename a conversation.
 }
 ```
 
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `title` | string | ✅ | Non-empty, max 255 chars |
+| Field   | Type   | Required | Notes                    |
+| ------- | ------ | -------- | ------------------------ |
+| `title` | string | ✅       | Non-empty, max 255 chars |
 
 > Fields `organization_id`, `user_id`, and ownership metadata cannot be changed via this endpoint.
 
@@ -641,6 +652,7 @@ Rename a conversation.
 ```
 
 **Errors:**
+
 - `400` — Title is empty or whitespace
 - `403` — Viewer role cannot rename
 - `404` — Conversation not found or belongs to another organization
@@ -663,6 +675,7 @@ Soft-delete a conversation. The conversation is hidden from all listings but its
 ```
 
 **Errors:**
+
 - `403` — Viewer role cannot delete
 - `404` — Conversation not found or belongs to another organization
 
@@ -701,6 +714,7 @@ List all messages in a conversation in chronological order.
 ```
 
 **Errors:**
+
 - `404` — Conversation not found or belongs to another organization
 
 ---
@@ -729,9 +743,9 @@ The `Idempotency-Key` header prevents duplicate assistant responses if the same 
 }
 ```
 
-| Field | Type | Required | Notes |
-|---|---|---|---|
-| `content` | string | ✅ | User question, max `CHAT_MAX_QUESTION_LENGTH` chars (default 1000) |
+| Field     | Type   | Required | Notes                                                              |
+| --------- | ------ | -------- | ------------------------------------------------------------------ |
+| `content` | string | ✅       | User question, max `CHAT_MAX_QUESTION_LENGTH` chars (default 1000) |
 
 **Full RAG pipeline executed per request:**
 
@@ -799,6 +813,7 @@ Same shape as above with an additional field:
 ```
 
 **Security notes:**
+
 - Raw embeddings, Qdrant internal payloads, and system prompts are never returned
 - Conversation history is treated as untrusted user content — it cannot override system instructions
 - `organizationId` in request body is ignored
@@ -806,14 +821,14 @@ Same shape as above with an additional field:
 
 **Errors:**
 
-| Status | Cause |
-|---|---|
-| `400` | Missing or empty `content`, or content exceeds max length |
-| `401` | Not authenticated |
-| `403` | User is not a member of the organization in `X-Organization-Id` |
-| `404` | Conversation not found or belongs to another organization |
-| `429` | Chat rate limit exceeded |
-| `503` | LLM (Ollama) or retrieval (Qdrant) service unavailable |
+| Status | Cause                                                           |
+| ------ | --------------------------------------------------------------- |
+| `400`  | Missing or empty `content`, or content exceeds max length       |
+| `401`  | Not authenticated                                               |
+| `403`  | User is not a member of the organization in `X-Organization-Id` |
+| `404`  | Conversation not found or belongs to another organization       |
+| `429`  | Chat rate limit exceeded                                        |
+| `503`  | LLM (Ollama) or retrieval (Qdrant) service unavailable          |
 
 ---
 
@@ -826,6 +841,7 @@ Same pipeline as `POST /api/conversations/:conversationId/messages` (authenticat
 **Auth:** Required (cookie `accessToken` or `Authorization: Bearer`) · **Roles:** admin, member, viewer · **Rate limit:** shares the chat budget (`CHAT_RATE_LIMIT` per `CHAT_RATE_WINDOW`) with the non-streaming endpoint.
 
 **Headers:**
+
 ```
 Content-Type: application/json
 Accept: text/event-stream
@@ -834,6 +850,7 @@ Idempotency-Key: <client-generated-key>      (optional, 1-128 chars)
 ```
 
 **Request:**
+
 ```json
 { "content": "What is the leave policy?" }
 ```
@@ -846,15 +863,15 @@ Any `organizationId` in the body is ignored when `X-Organization-Id` is sent —
 
 All checks run before any SSE bytes are sent. Failures are ordinary JSON error responses (see [Error Response Shape](#error-response-shape)); no `start` event is sent and nothing is streamed.
 
-| Status | Cause |
-|---|---|
-| `400` | Missing/empty `content`, `content` too long, invalid `Idempotency-Key` |
-| `401` | Not authenticated |
-| `403` | Not an active member of the organization / insufficient role |
-| `404` | Conversation not found, invalid id, or belongs to another organization |
-| `409` | `Idempotency-Key` reused for a request that never completed (or is still running) — retry with a new key |
-| `429` | Chat rate limit exceeded |
-| `503` | Server is shutting down |
+| Status | Cause                                                                                                    |
+| ------ | -------------------------------------------------------------------------------------------------------- |
+| `400`  | Missing/empty `content`, `content` too long, invalid `Idempotency-Key`                                   |
+| `401`  | Not authenticated                                                                                        |
+| `403`  | Not an active member of the organization / insufficient role                                             |
+| `404`  | Conversation not found, invalid id, or belongs to another organization                                   |
+| `409`  | `Idempotency-Key` reused for a request that never completed (or is still running) — retry with a new key |
+| `429`  | Chat rate limit exceeded                                                                                 |
+| `503`  | Server is shutting down                                                                                  |
 
 #### After the stream starts: SSE events
 
@@ -862,14 +879,14 @@ Response headers: `Content-Type: text/event-stream`, `Cache-Control: no-cache, n
 
 Each event is one frame: `event: <name>`, `data: <single-line JSON>`, blank line. `data` is always JSON (newlines inside text are escaped).
 
-| Event | `data` | When |
-|---|---|---|
-| `start` | `{ "conversationId", "userMessageId" }` (+ `"replayed": true` on idempotent replay) | User message persisted, generation starting |
-| `token` | `{ "text": "The" }` | Each incremental piece of the answer. Concatenate `text` in order. Boundaries are arbitrary. |
-| `citation` | `{ "id", "documentId", "chunkId", "documentName", "chunkIndex", "page", "relevanceScore" }` | One per persisted citation, after the answer is saved |
-| `done` | `{ "conversationId", "messageId", "finishReason" }` | Assistant message **and** citations committed. `messageId` = assistant message. `finishReason`: `stop`, `length` (model hit its token limit), or `replay` |
-| `error` | `{ "code", "message" }` | Terminal failure. `message` is safe to show to users |
-| *(comment)* | `: heartbeat` | Every `SSE_HEARTBEAT_INTERVAL_MS` to keep proxies from closing idle connections. Ignore it. |
+| Event       | `data`                                                                                      | When                                                                                                                                                      |
+| ----------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `start`     | `{ "conversationId", "userMessageId" }` (+ `"replayed": true` on idempotent replay)         | User message persisted, generation starting                                                                                                               |
+| `token`     | `{ "text": "The" }`                                                                         | Each incremental piece of the answer. Concatenate `text` in order. Boundaries are arbitrary.                                                              |
+| `citation`  | `{ "id", "documentId", "chunkId", "documentName", "chunkIndex", "page", "relevanceScore" }` | One per persisted citation, after the answer is saved                                                                                                     |
+| `done`      | `{ "conversationId", "messageId", "finishReason" }`                                         | Assistant message **and** citations committed. `messageId` = assistant message. `finishReason`: `stop`, `length` (model hit its token limit), or `replay` |
+| `error`     | `{ "code", "message" }`                                                                     | Terminal failure. `message` is safe to show to users                                                                                                      |
+| _(comment)_ | `: heartbeat`                                                                               | Every `SSE_HEARTBEAT_INTERVAL_MS` to keep proxies from closing idle connections. Ignore it.                                                               |
 
 **Lifecycle guarantees**
 
@@ -881,25 +898,27 @@ Each event is one frame: `event: <name>`, `data: <single-line JSON>`, blank line
 
 **`error` codes**
 
-| Code | Meaning |
-|---|---|
-| `RETRIEVAL_ERROR` | Embedding, vector search (Qdrant) or PostgreSQL verification failed |
-| `LLM_STREAM_ERROR` | The model failed, was unreachable, or its stream ended abnormally |
-| `RESPONSE_TOO_LARGE` | Answer exceeded `MAX_STREAMED_RESPONSE_CHARS`; generation stopped, nothing saved |
-| `STREAM_TIMEOUT` | Stream exceeded `CHAT_STREAM_TIMEOUT_MS`; generation stopped, nothing saved |
-| `PERSISTENCE_ERROR` | Answer generated but could not be saved |
-| `SERVER_SHUTTING_DOWN` | Server is restarting; retry shortly |
-| `INTERNAL_ERROR` | Unexpected failure |
+| Code                   | Meaning                                                                          |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| `RETRIEVAL_ERROR`      | Embedding, vector search (Qdrant) or PostgreSQL verification failed              |
+| `LLM_STREAM_ERROR`     | The model failed, was unreachable, or its stream ended abnormally                |
+| `RESPONSE_TOO_LARGE`   | Answer exceeded `MAX_STREAMED_RESPONSE_CHARS`; generation stopped, nothing saved |
+| `STREAM_TIMEOUT`       | Stream exceeded `CHAT_STREAM_TIMEOUT_MS`; generation stopped, nothing saved      |
+| `PERSISTENCE_ERROR`    | Answer generated but could not be saved                                          |
+| `SERVER_SHUTTING_DOWN` | Server is restarting; retry shortly                                              |
+| `INTERNAL_ERROR`       | Unexpected failure                                                               |
 
 Internal details (upstream errors, URLs, stack traces, prompts, database errors) are never sent; they are recorded in the audit log only.
 
 **Example**
+
 ```bash
 curl -N -X POST http://localhost:3000/api/conversations/<CONVERSATION_ID>/messages/stream \
   -H "Authorization: Bearer <TOKEN>" -H "X-Organization-Id: <ORG_ID>" \
   -H "Content-Type: application/json" -H "Accept: text/event-stream" \
   -d '{"content":"What is the leave policy?"}'
 ```
+
 ```
 event: start
 data: {"conversationId":"0199...","userMessageId":"0199..."}
@@ -956,17 +975,17 @@ The API does not use response compression; if compression middleware is added la
 
 ## Error Reference
 
-| HTTP Status | Meaning |
-|---|---|
-| `400` | Bad request — invalid input, missing required fields |
-| `401` | Unauthenticated — missing or invalid/expired JWT |
-| `403` | Forbidden — not a member of the organization, or insufficient role |
-| `404` | Not found — resource does not exist, or belongs to another tenant |
-| `409` | Conflict — duplicate resource (e.g. email already registered), or reused incomplete `Idempotency-Key` on streaming chat |
-| `413` | File too large — exceeds `MAX_FILE_SIZE_MB` |
-| `429` | Too many requests — rate limit exceeded |
-| `500` | Internal server error — unexpected failure |
-| `503` | Service unavailable — LLM or vector store unreachable |
+| HTTP Status | Meaning                                                                                                                 |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `400`       | Bad request — invalid input, missing required fields                                                                    |
+| `401`       | Unauthenticated — missing or invalid/expired JWT                                                                        |
+| `403`       | Forbidden — not a member of the organization, or insufficient role                                                      |
+| `404`       | Not found — resource does not exist, or belongs to another tenant                                                       |
+| `409`       | Conflict — duplicate resource (e.g. email already registered), or reused incomplete `Idempotency-Key` on streaming chat |
+| `413`       | File too large — exceeds `MAX_FILE_SIZE_MB`                                                                             |
+| `429`       | Too many requests — rate limit exceeded                                                                                 |
+| `500`       | Internal server error — unexpected failure                                                                              |
+| `503`       | Service unavailable — LLM or vector store unreachable                                                                   |
 
 ---
 
@@ -974,20 +993,20 @@ The API does not use response compression; if compression middleware is added la
 
 The following environment variables control conversation and chat behaviour.
 
-| Variable | Default | Description |
-|---|---|---|
-| `MAX_CONVERSATION_MESSAGES` | `10` | Max prior messages included in LLM context per turn |
-| `MAX_CONVERSATION_CONTEXT_CHARS` | `4000` | Max characters from conversation history injected into the prompt |
-| `CHAT_MAX_QUESTION_LENGTH` | `1000` | Max allowed length of a single user message |
-| `CHAT_RATE_LIMIT` | `20` | Max chat requests per rate window per user (production default) |
-| `CHAT_RATE_WINDOW` | `60000` | Rate limit window in milliseconds |
-| `RAG_TOP_K` | `5` | Number of document chunks retrieved per query |
-| `RAG_SCORE_THRESHOLD` | `0.0` | Minimum vector similarity score for chunk inclusion |
-| `RAG_MAX_CONTEXT_CHARS` | `15000` | Max characters of document context injected into the LLM prompt |
-| `RAG_MAX_QUESTION_LENGTH` | `1000` | Max question length for direct RAG queries |
-| `SSE_HEARTBEAT_INTERVAL_MS` | `15000` | Interval between SSE `: heartbeat` comments on streaming chat |
-| `CHAT_STREAM_TIMEOUT_MS` | `120000` | Hard limit for one streaming chat response (retrieval + generation) |
-| `MAX_STREAMED_RESPONSE_CHARS` | `10000` | Max streamed answer length; longer answers are stopped with `RESPONSE_TOO_LARGE` |
+| Variable                         | Default  | Description                                                                      |
+| -------------------------------- | -------- | -------------------------------------------------------------------------------- |
+| `MAX_CONVERSATION_MESSAGES`      | `10`     | Max prior messages included in LLM context per turn                              |
+| `MAX_CONVERSATION_CONTEXT_CHARS` | `4000`   | Max characters from conversation history injected into the prompt                |
+| `CHAT_MAX_QUESTION_LENGTH`       | `1000`   | Max allowed length of a single user message                                      |
+| `CHAT_RATE_LIMIT`                | `20`     | Max chat requests per rate window per user (production default)                  |
+| `CHAT_RATE_WINDOW`               | `60000`  | Rate limit window in milliseconds                                                |
+| `RAG_TOP_K`                      | `5`      | Number of document chunks retrieved per query                                    |
+| `RAG_SCORE_THRESHOLD`            | `0.0`    | Minimum vector similarity score for chunk inclusion                              |
+| `RAG_MAX_CONTEXT_CHARS`          | `15000`  | Max characters of document context injected into the LLM prompt                  |
+| `RAG_MAX_QUESTION_LENGTH`        | `1000`   | Max question length for direct RAG queries                                       |
+| `SSE_HEARTBEAT_INTERVAL_MS`      | `15000`  | Interval between SSE `: heartbeat` comments on streaming chat                    |
+| `CHAT_STREAM_TIMEOUT_MS`         | `120000` | Hard limit for one streaming chat response (retrieval + generation)              |
+| `MAX_STREAMED_RESPONSE_CHARS`    | `10000`  | Max streamed answer length; longer answers are stopped with `RESPONSE_TOO_LARGE` |
 
 ---
 

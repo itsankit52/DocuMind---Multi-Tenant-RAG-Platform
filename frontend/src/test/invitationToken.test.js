@@ -61,7 +61,7 @@ describe('invitation token handling (memory only)', () => {
     expect(setPendingInvitationFromLink(`  https://app.example/invite#token=${TOKEN}  `)).toBe(true);
     expect(getPendingInvitationToken()).toBe(TOKEN);
     clearPendingInvitationToken();
-    expect(setPendingInvitationFromLink('Acme Corp')).toBe(false);
+    expect(setPendingInvitationFromLink('NiXAtorp')).toBe(false);
     expect(setPendingInvitationFromLink(`https://app.example/invite?token=${TOKEN}`)).toBe(false);
     expect(setPendingInvitationFromLink('https://app.example/invite#token=abc')).toBe(false);
     expect(getPendingInvitationToken()).toBeNull();

@@ -101,19 +101,7 @@ router.post('/refresh', async (req, res, next) => {
 
     const tokens = authService.generateTokens(user);
 
-    res.cookie('accessToken', tokens.accessToken, {
-      httpOnly: true,
-      secure: env.NODE_ENV === 'production',
-      sameSite: 'Strict',
-      maxAge: 15 * 60 * 1000,
-    });
-
-    res.cookie('refreshToken', tokens.refreshToken, {
-      httpOnly: true,
-      secure: env.NODE_ENV === 'production',
-      sameSite: 'Strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    setSessionCookies(res, tokens);
 
     res.status(200).json({
       status: 'success',
@@ -127,8 +115,12 @@ router.post('/refresh', async (req, res, next) => {
 });
 
 router.post('/logout', (req, res) => {
-  res.clearCookie('accessToken');
-  res.clearCookie('refreshToken');
+  const isProduction = env.NODE_ENV === 'production';
+  const sameSite = env.COOKIE_SAME_SITE || 'Strict';
+  const secure = isProduction || sameSite === 'None';
+  const cookieOpts = { httpOnly: true, secure, sameSite };
+  res.clearCookie('accessToken', cookieOpts);
+  res.clearCookie('refreshToken', cookieOpts);
   res.status(200).json({ status: 'success', message: 'Logged out successfully' });
 });
 

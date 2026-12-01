@@ -169,7 +169,13 @@ describe('accounts', () => {
     expect(await h.linksFor(first.id)).toEqual([{ provider: 'google', provider_user_id: 'd-1' }]);
     const logged = JSON.stringify(warn.mock.calls);
     expect(logged).toContain('oauth_email_conflict');
-    expect(logged).not.toMatch(/second@example\.com|first@example\.com|d-1/);
+    expect(logged).not.toContain('second@example.com');
+    expect(logged).not.toContain('first@example.com');
+    // 'd-1' is the Google sub identifier. It must not appear as a standalone value
+    // (i.e. as a JSON string "d-1"). UUIDs may contain the character sequence d-1 as
+    // a segment fragment (e.g. "aaaaaaad-1bbb..."); checking for the quoted form avoids
+    // false positives while still catching a real sub-ID leak.
+    expect(logged).not.toContain('"d-1"');
   });
 
   test('disabled accounts cannot sign in with Google', async () => {

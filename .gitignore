@@ -17,7 +17,7 @@ backups/
 *.dump.sha256
 *.dump.partial
 
-# ── TLS certificates, private keys, ACME challenge webroot ───────────────────
+# ── TLS certificates, private keys, NiXAthallenge webroot ───────────────────
 deploy/nginx/certs/
 deploy/nginx/acme/
 *.pem

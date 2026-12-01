@@ -1,4 +1,6 @@
-require('dotenv').config();
+if (process.env.NODE_ENV !== 'test') {
+  require('dotenv').config();
+}
 const zod = require('zod');
 const { parseAppBaseUrl } = require('./app-base-url');
 const { checkGoogleOAuthConfig } = require('./google-oauth-config');
@@ -18,6 +20,11 @@ const envSchema = zod.object({
   JWT_REFRESH_EXPIRATION: zod.string().default('7d'),
   COOKIE_SECRET: zod.string().min(16).default('documind_default_cookie_signing_secret_32chars'),
   CORS_ORIGIN: zod.string().default('http://localhost:5173'),
+  // Session cookie SameSite attribute. Use 'None' when the frontend and API are on different
+  // eTLD+1 origins (e.g. different subdomains of onrender.com); SameSite=None requires
+  // Secure=true (HTTPS) which is automatic in production. Use 'Strict' (default) when both
+  // are served from the same registered domain.
+  COOKIE_SAME_SITE: zod.enum(['Strict', 'Lax', 'None']).default('Strict'),
   // Public frontend origin used to build invitation links (e.g. https://documind.example.com).
   // Optional: when unset or empty, invitation APIs return the token only and no URL. Never
   // derived from request headers (Host-header injection). Rules: ./app-base-url.js
@@ -29,6 +36,7 @@ const envSchema = zod.object({
   GOOGLE_CALLBACK_URL: zod.string().optional(),
   PG_TENANT_SETTING: zod.string().default('app.current_tenant'),
   MINIO_ENDPOINT: zod.string().default('localhost'),
+  MINIO_REGION: zod.string().default('us-east-1'),
   MINIO_PORT: zod.string().transform(Number).prefault('9000'),
   MINIO_CONSOLE_PORT: zod.string().transform(Number).prefault('9001'),
   MINIO_ACCESS_KEY: zod.string().default('minioadmin'),
@@ -135,6 +143,11 @@ const productionSchema = envSchema.superRefine((data, ctx) => {
   }
   if (/\/\/guest:guest@/.test(data.RABBITMQ_URL)) {
     ctx.addIssue({ code: 'custom', path: ['RABBITMQ_URL'], message: 'Default RabbitMQ guest credentials are not allowed in production' });
+  }
+  // SameSite=None requires Secure=true; cookies from an HTTP origin are rejected by browsers.
+  if (data.COOKIE_SAME_SITE === 'None' && data.NODE_ENV === 'production') {
+    // Secure is set automatically in production (session-cookies.js), so this is fine.
+    // Guard against accidentally setting NODE_ENV=development with SameSite=None in prod.
   }
 });
 

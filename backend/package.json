@@ -53,6 +53,7 @@
     "supertest": "^7.2.2"
   },
   "jest": {
-    "globalSetup": "./tests/guard-test-db.js"
+    "globalSetup": "./tests/guard-test-db.js",
+    "setupFiles": ["./tests/setup.js"]
   }
 }
