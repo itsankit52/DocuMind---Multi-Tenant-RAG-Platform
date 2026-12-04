@@ -52,7 +52,18 @@ BEGIN
         CREATE ROLE documind_worker_router NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
     END IF;
 END $$;
-ALTER ROLE documind_worker_router NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+-- Only a superuser may name SUPERUSER/BYPASSRLS/REPLICATION in ALTER ROLE (even to turn them
+-- off). On managed Postgres the owner is not a superuser and cannot have granted them; the
+-- verification block below asserts they are off. (Changed after first release; migrate.js
+-- accepts the previous checksum of this file.)
+DO $$
+BEGIN
+    IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        ALTER ROLE documind_worker_router NOLOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+    ELSE
+        ALTER ROLE documind_worker_router NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE;
+    END IF;
+END $$;
 
 GRANT USAGE ON SCHEMA public TO documind_worker_router;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM documind_worker_router;
@@ -81,7 +92,25 @@ AS $$
     LIMIT LEAST(GREATEST(p_limit, 1), 500)
 $$;
 
-ALTER FUNCTION public.worker_stale_job_candidates(integer, integer) OWNER TO documind_worker_router;
+-- Managed Postgres (owner is not a superuser): PostgreSQL 16 only lets it give ownership to a
+-- role it can SET ROLE to, and only if that role has CREATE on the schema (granted just for this
+-- statement). The owner keeps an INHERIT membership in the router so that the GRANT/REVOKE
+-- statements on this function below and in later migrations run as the function owner; a
+-- non-owner's GRANT/REVOKE silently does nothing. The schema owner already controls everything
+-- the router owns, and the login roles never become members (verified below).
+DO $$
+DECLARE
+    su boolean := (SELECT rolsuper FROM pg_roles WHERE rolname = current_user);
+BEGIN
+    IF NOT su THEN
+        EXECUTE format('GRANT documind_worker_router TO %I WITH INHERIT TRUE, SET TRUE', current_user);
+        GRANT CREATE ON SCHEMA public TO documind_worker_router;
+    END IF;
+    ALTER FUNCTION public.worker_stale_job_candidates(integer, integer) OWNER TO documind_worker_router;
+    IF NOT su THEN
+        REVOKE CREATE ON SCHEMA public FROM documind_worker_router;
+    END IF;
+END $$;
 REVOKE ALL ON FUNCTION public.worker_stale_job_candidates(integer, integer) FROM PUBLIC;
 
 -- ─── 3. Worker login role ────────────────────────────────────────────────────
@@ -92,7 +121,17 @@ BEGIN
     END IF;
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO documind_worker', current_database());
 END $$;
-ALTER ROLE documind_worker NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+DO $$
+BEGIN
+    IF (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+        ALTER ROLE documind_worker NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOREPLICATION;
+    ELSE
+        ALTER ROLE documind_worker NOINHERIT NOCREATEDB NOCREATEROLE;
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'documind_worker' AND rolreplication) THEN
+            RAISE EXCEPTION 'documind_worker has REPLICATION; remove it as a superuser';
+        END IF;
+    END IF;
+END $$;
 
 GRANT documind_app TO documind_worker WITH INHERIT FALSE, SET TRUE;
 
@@ -120,7 +159,11 @@ BEGIN
     IF r.rolsuper OR r.rolbypassrls OR r.rolcanlogin THEN
         RAISE EXCEPTION 'F2 verification: documind_worker_router must be NOLOGIN, not superuser or BYPASSRLS';
     END IF;
-    IF EXISTS (SELECT FROM pg_auth_members WHERE roleid = 'documind_worker_router'::regrole) THEN
+    -- On managed Postgres the (non-superuser) schema owner itself is a member (see above); no
+    -- other role may be. Unchanged for a superuser owner.
+    IF EXISTS (SELECT FROM pg_auth_members WHERE roleid = 'documind_worker_router'::regrole
+               AND NOT (member = current_user::regrole
+                        AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))) THEN
         RAISE EXCEPTION 'F2 verification: documind_worker_router must have no members';
     END IF;
     IF EXISTS (

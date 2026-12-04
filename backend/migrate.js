@@ -23,6 +23,24 @@ const { Pool } = require('pg');
 
 const MIGRATION_LOCK_KEY = 742014; // arbitrary constant shared by all runners
 
+// Earlier checksums (LF and CRLF) of migrations later edited for managed Postgres, where the
+// owner is not a superuser. The edits keep superuser behaviour identical, so databases that
+// applied the earlier text remain valid. Never add an entry for a change in behaviour.
+const EQUIVALENT_CHECKSUMS = {
+  '007_runtime_service_role.sql': [
+    '990bcc198eb3c2fe7311d02490c73c502b00b176ced33dd989e5f4352e03bfb3',
+    'b1bd1e5cdd528827c05e4341dd661143e1729229cd704c665aeaa3bcd3ce28fe',
+  ],
+  '012_api_role_and_token_routing.sql': [
+    '12386e71a91adce0cd2fdf224e8fc2e22ce72633dd40baea0703f3ac201ce4b8',
+    'f736affedb7271feda1cdf5be6a166e7a6b7a06902c7890fe5fa16ea499c1e3d',
+  ],
+  '013_worker_role.sql': [
+    'ab6ad0a180a5087f2cf5f097d7c4abe5a9e8ddd09248e7933b1f2b595bace9c3',
+    '709490ac076ef61d8d950bd795ea341dbaa1bbabf3f207f6ab1b5fdbad8263a9',
+  ],
+};
+
 function log(message, extra = {}) {
   console.log(JSON.stringify({ time: new Date().toISOString(), service: 'documind-migrate', message, ...extra }));
 }
@@ -63,10 +81,15 @@ async function runMigrations() {
 
     for (const file of files) {
       const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
-      const checksum = crypto.createHash('sha256').update(sql).digest('hex');
+      const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
+      const checksum = sha(sql);
+      // The same file may be checked out with LF (git, Docker) or CRLF (Windows) line endings;
+      // either form matches. Any other change is still a mismatch.
+      const lf = sql.replace(/\r\n/g, '\n');
+      const accepted = [checksum, sha(lf), sha(lf.replace(/\n/g, '\r\n')), ...(EQUIVALENT_CHECKSUMS[file] || [])];
 
       if (applied.has(file)) {
-        if (applied.get(file) !== checksum) {
+        if (!accepted.includes(applied.get(file))) {
           throw new Error(`Migration ${file} was modified after it was applied (checksum mismatch). Create a new migration instead.`);
         }
         continue;
@@ -142,3 +165,4 @@ if (require.main === module) {
 }
 
 module.exports = runMigrations;
+module.exports.EQUIVALENT_CHECKSUMS = EQUIVALENT_CHECKSUMS;

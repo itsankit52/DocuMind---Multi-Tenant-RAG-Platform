@@ -172,7 +172,7 @@ function checkApiUrl(raw) {
     expect(f).toMatchObject({ prosecdef: true, provolatile: 's', proconfig: ['search_path=pg_catalog, pg_temp'], owner: 'documind_token_router', result: 'uuid' });
     expect(f.acl.map(a => a.split('=')[0]).filter(Boolean).sort()).toEqual(['documind_api', 'documind_runtime', 'documind_token_router']);
     const { rows: [o] } = await adminPool.query(
-      "SELECT rolcanlogin, rolbypassrls, rolsuper, (SELECT count(*)::int FROM pg_auth_members WHERE roleid = r.oid) AS members FROM pg_roles r WHERE rolname = 'documind_token_router'");
+      "SELECT rolcanlogin, rolbypassrls, rolsuper, (SELECT count(*)::int FROM pg_auth_members WHERE roleid = r.oid AND NOT (member = (SELECT datdba FROM pg_database WHERE datname = current_database()) AND NOT (SELECT rolsuper FROM pg_roles WHERE oid = (SELECT datdba FROM pg_database WHERE datname = current_database())))) AS members FROM pg_roles r WHERE rolname = 'documind_token_router'");
     expect(o).toEqual({ rolcanlogin: false, rolbypassrls: false, rolsuper: false, members: 0 });
   });
 

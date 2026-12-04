@@ -77,9 +77,12 @@ afterAll(async () => {
 });
 
 describe('migration 013: catalog', () => {
-  test('applied once with the checksum of the file on disk', async () => {
+  test('applied once with the checksum of the file on disk (or a declared equivalent earlier version)', async () => {
     const sum = crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '../../migrations/013_worker_role.sql'), 'utf8')).digest('hex');
-    expect((await pool.query("SELECT checksum FROM schema_migrations WHERE filename = '013_worker_role.sql'")).rows).toEqual([{ checksum: sum }]);
+    const { EQUIVALENT_CHECKSUMS } = require('../../migrate');
+    const { rows } = await pool.query("SELECT checksum FROM schema_migrations WHERE filename = '013_worker_role.sql'");
+    expect(rows).toHaveLength(1);
+    expect([sum, ...EQUIVALENT_CHECKSUMS['013_worker_role.sql']]).toContain(rows[0].checksum);
   });
 
   test('documind_worker: LOGIN, NOINHERIT, no superuser/BYPASSRLS/createdb/createrole; only SET documind_app', async () => {
@@ -106,7 +109,7 @@ describe('migration 013: catalog', () => {
 
   test('documind_worker_router: NOLOGIN, no members, reads exactly five job columns via a SELECT-only policy', async () => {
     const { rows: [r] } = await pool.query(
-      "SELECT rolcanlogin, rolsuper, rolbypassrls, (SELECT count(*)::int FROM pg_auth_members WHERE roleid = 'documind_worker_router'::regrole) AS members FROM pg_roles WHERE rolname = 'documind_worker_router'");
+      "SELECT rolcanlogin, rolsuper, rolbypassrls, (SELECT count(*)::int FROM pg_auth_members WHERE roleid = 'documind_worker_router'::regrole AND NOT (member = (SELECT datdba FROM pg_database WHERE datname = current_database()) AND NOT (SELECT rolsuper FROM pg_roles WHERE oid = (SELECT datdba FROM pg_database WHERE datname = current_database())))) AS members FROM pg_roles WHERE rolname = 'documind_worker_router'");
     expect(r).toEqual({ rolcanlogin: false, rolsuper: false, rolbypassrls: false, members: 0 });
     const { rows: cols } = await pool.query(
       `SELECT table_name, column_name, privilege_type FROM information_schema.column_privileges

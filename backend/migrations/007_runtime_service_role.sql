@@ -8,10 +8,19 @@
 --     outbox relay, worker job bookkeeping) — the same visibility those paths had as superuser.
 --     BYPASSRLS is evaluated for the *current* role, so it does not apply after SET ROLE.
 -- Its password is set by migrate.js from DB_RUNTIME_PASSWORD (never stored in SQL).
+--
+-- Managed Postgres (e.g. Render): the database owner is not a superuser and cannot grant
+-- BYPASSRLS. documind_runtime is a legacy login there — the API logs in as documind_api (012)
+-- and the worker as documind_worker (013) — so it is created NOLOGIN without BYPASSRLS.
+-- (Changed after first release; migrate.js accepts the previous checksum of this file.)
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'documind_runtime') THEN
-    CREATE ROLE documind_runtime WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
+    IF (SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles WHERE rolname = current_user) THEN
+      CREATE ROLE documind_runtime WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
+    ELSE
+      CREATE ROLE documind_runtime WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    END IF;
   END IF;
 END
 $$;
