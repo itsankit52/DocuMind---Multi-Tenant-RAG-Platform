@@ -18,6 +18,8 @@ const { requestContext, tagRoute, httpMetrics, metricsHandler } = require('./obs
 const { createHealthRouter } = require('./observability/health');
 
 const app = express();
+// Do not advertise the framework (X-Powered-By: Express).
+app.disable('x-powered-by');
 
 // Behind Nginx (production) req.ip must come from X-Forwarded-For, limited to the configured
 // number of trusted hops so clients cannot spoof their address to evade rate limits.

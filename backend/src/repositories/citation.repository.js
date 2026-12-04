@@ -35,7 +35,7 @@ async function createCitations(client, { messageId, organizationId, sources }) {
 
   for (const source of sources) {
     valueRows.push(
-      `($${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, $${idx++}, now())`,
+      `($${idx++}::uuid, $${idx++}::uuid, $${idx++}::uuid, $${idx++}::uuid, $${idx++}::int, $${idx++}::varchar, $${idx++}::int, $${idx++}::double precision)`,
     );
     params.push(
       messageId,                                            // message_id
@@ -50,11 +50,20 @@ async function createCitations(client, { messageId, organizationId, sources }) {
     );
   }
 
+  // Retrieval reads Qdrant, which can briefly point at chunks the database no longer has (a
+  // document being reprocessed or deleted while a question is answered). Such sources are
+  // skipped instead of failing the foreign keys and losing the whole answer.
   const query = `
     INSERT INTO citations
       (message_id, document_id, organization_id, chunk_id,
        chunk_index, document_name, page_number, relevance_score, created_at)
-    VALUES ${valueRows.join(', ')}
+    SELECT v.message_id, v.document_id, v.organization_id, v.chunk_id,
+           v.chunk_index, v.document_name, v.page_number, v.relevance_score, now()
+    FROM (VALUES ${valueRows.join(', ')})
+      AS v(message_id, document_id, organization_id, chunk_id,
+           chunk_index, document_name, page_number, relevance_score)
+    WHERE (v.chunk_id IS NULL OR EXISTS (SELECT 1 FROM document_chunks c WHERE c.id = v.chunk_id))
+      AND (v.document_id IS NULL OR EXISTS (SELECT 1 FROM documents d WHERE d.id = v.document_id))
     RETURNING *
   `;
 

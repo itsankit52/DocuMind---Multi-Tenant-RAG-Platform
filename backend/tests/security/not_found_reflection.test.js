@@ -118,4 +118,12 @@ describe('404 catch-all does not reflect query parameters (F4)', () => {
     expect(Object.keys(res.body).sort()).toEqual(['message', 'status']);
     expect(res.body.message).toBe("Can't find /api/v2/missing/resource on this server!");
   });
+
+  test('responses do not advertise the framework (no X-Powered-By) and keep the security headers', async () => {
+    for (const res of [await supertest(app).get('/health/live'), await supertest(app).get('/api/v2/missing')]) {
+      expect(res.headers['x-powered-by']).toBeUndefined();
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['x-frame-options']).toBe('DENY');
+    }
+  });
 });

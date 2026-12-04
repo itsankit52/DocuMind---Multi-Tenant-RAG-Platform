@@ -148,6 +148,26 @@ describe('1. Split network chunks end-to-end and event order', () => {
     expect(cits.every(c => c.document_id === docA.id)).toBe(true);
   });
 
+  it('a cited chunk deleted during generation (document reprocessed) is skipped; the answer is still saved', async () => {
+    // Retrieval verified the chunk, then it disappeared before persistence (reprocess replaces
+    // chunks): simulated by handing generation chunk ids that do not exist in document_chunks.
+    const original = chunkRepo.findChunksWithDocumentByIds.bind(chunkRepo);
+    jest.spyOn(chunkRepo, 'findChunksWithDocumentByIds').mockImplementation(async (...args) =>
+      (await original(...args)).map(row => ({ ...row, chunk_id: require('crypto').randomUUID() })));
+    fake.llmHandler = async (req, res) => answer(res, 'Reimbursement code is ALPHA-SECRET-111.');
+
+    const res = await streamA('What is the travel reimbursement code?');
+    const events = h.parseSseEvents(res.body);
+    expect(events[events.length - 1].event).toBe('done');
+    expect(events.some(e => e.event === 'error')).toBe(false);
+    expect(events.some(e => e.event === 'citation')).toBe(false);
+
+    const [assistant] = await h.assistantMessagesFor(events[0].data.userMessageId);
+    expect(assistant.content).toBe('Reimbursement code is ALPHA-SECRET-111.');
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM citations WHERE message_id = $1', [assistant.id]);
+    expect(rows[0].n).toBe(0);
+  });
+
   it('sends heartbeat comments during slow generation', async () => {
     env.SSE_HEARTBEAT_INTERVAL_MS = 30;
     fake.llmHandler = async (req, res) => { await h.sleep(200); await answer(res, 'ok'); };
