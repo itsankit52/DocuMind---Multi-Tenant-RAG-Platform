@@ -45,11 +45,16 @@ x-backend-env: &backend-env
   RABBITMQ_URL: "amqp://${RABBITMQ_USER:?RABBITMQ_USER is required}:${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD is required}@rabbitmq:5672"
   QDRANT_URL: http://qdrant:6333
   QDRANT_API_KEY: "${QDRANT_API_KEY:?QDRANT_API_KEY is required}"
-  QDRANT_COLLECTION: documind_chunks
-  OLLAMA_BASE_URL: http://ollama:11434
-  OLLAMA_EMBEDDING_MODEL: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text}"
-  OLLAMA_LLM_MODEL: "${OLLAMA_LLM_MODEL:-llama3.2:1b}"
-  EMBEDDING_DIMENSION: "768"
+  # Versioned per embedding model; the pre-migration collection (documind_chunks) is only
+  # cleaned on document deletion while QDRANT_LEGACY_COLLECTION names it.
+  QDRANT_COLLECTION: "${QDRANT_COLLECTION:-documind_chunks_cf_bge_base_v1}"
+  QDRANT_LEGACY_COLLECTION: "${QDRANT_LEGACY_COLLECTION:-}"
+  # Cloudflare Workers AI (embeddings + LLM) — outbound HTTPS from api and worker
+  CLOUDFLARE_ACCOUNT_ID: "${CLOUDFLARE_ACCOUNT_ID:?CLOUDFLARE_ACCOUNT_ID is required}"
+  CLOUDFLARE_API_TOKEN: "${CLOUDFLARE_API_TOKEN:?CLOUDFLARE_API_TOKEN is required}"
+  CLOUDFLARE_LLM_MODEL: "${CLOUDFLARE_LLM_MODEL:-@cf/meta/llama-3.3-70b-instruct-fp8-fast}"
+  CLOUDFLARE_EMBEDDING_MODEL: "${CLOUDFLARE_EMBEDDING_MODEL:-@cf/baai/bge-base-en-v1.5}"
+  CLOUDFLARE_EMBEDDING_DIMENSION: "${CLOUDFLARE_EMBEDDING_DIMENSION:-768}"
   METRICS_ENABLED: "true"
   METRICS_TOKEN: "${METRICS_TOKEN:-}"
   LOG_LEVEL: "${LOG_LEVEL:-info}"
@@ -59,7 +64,7 @@ x-backend-env: &backend-env
 networks:
   edge: {}                       # nginx <-> frontend/api
   data: { internal: true }       # data stores, api, worker: no internet egress, no published ports
-  egress: {}                     # ollama model downloads only
+  egress: {}                     # outbound HTTPS for the worker (Cloudflare Workers AI); api uses edge
   monitoring: {}                 # prometheus <-> grafana, 127.0.0.1-published admin UIs
 
 volumes:
@@ -70,12 +75,6 @@ volumes:
   qdrant_data:
   prometheus_data:
   grafana_data:
-  ollama_models:
-    # Set OLLAMA_MODELS_VOLUME to reuse an existing volume that already holds the models.
-    # external: true silences the "created for project X" warning when OLLAMA_MODELS_VOLUME
-    # names a volume that belongs to another Compose project (e.g. the dev stack).
-    name: ${OLLAMA_MODELS_VOLUME:-documind-prod_ollama_models}
-    external: true
 
 services:
   # ── Data stores ─────────────────────────────────────────────────────────────
@@ -187,44 +186,6 @@ services:
         limits: { cpus: "${QDRANT_CPUS:-1}", memory: "${QDRANT_MEMORY:-1g}" }
     logging: *logging
 
-  ollama:
-    image: ollama/ollama:0.34.3
-    restart: unless-stopped
-    environment:
-      OLLAMA_KEEP_ALIVE: "30m"
-    volumes:
-      - ollama_models:/root/.ollama
-    networks: [data, egress]
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 15s
-      timeout: 10s
-      retries: 10
-      start_period: 20s
-    security_opt: ["no-new-privileges:true"]
-    deploy:
-      resources:
-        limits: { cpus: "${OLLAMA_CPUS:-4}", memory: "${OLLAMA_MEMORY:-3g}" }
-    logging: *logging
-    # GPU (optional, NVIDIA Container Toolkit required):
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
-
-  # One-shot: pulls only the models missing from the persistent volume.
-  ollama-init:
-    image: ollama/ollama:0.34.3
-    restart: "no"
-    depends_on:
-      ollama: { condition: service_healthy }
-    environment:
-      OLLAMA_HOST: "http://ollama:11434"
-      MODELS: "${OLLAMA_EMBEDDING_MODEL:-nomic-embed-text} ${OLLAMA_LLM_MODEL:-llama3.2:1b}"
-    entrypoint: ["sh", "-c", "for m in $$MODELS; do if ollama show \"$$m\" >/dev/null 2>&1; then echo \"model $$m present\"; else echo \"pulling $$m\" && ollama pull \"$$m\" || exit 1; fi; done"]
-    networks: [data, egress]
-    logging: *logging
-
   # ── Application ─────────────────────────────────────────────────────────────
   # One-shot schema migration (tracked, transactional, advisory-locked). Runs as the owner role.
   migrate:
@@ -258,8 +219,6 @@ services:
       rabbitmq: { condition: service_healthy }
       minio:    { condition: service_healthy }
       qdrant:   { condition: service_healthy }
-      ollama:   { condition: service_healthy }
-      ollama-init: { condition: service_completed_successfully }
     networks: [edge, data]
     stop_grace_period: 30s
     deploy:
@@ -284,9 +243,7 @@ services:
       rabbitmq: { condition: service_healthy }
       minio:    { condition: service_healthy }
       qdrant:   { condition: service_healthy }
-      ollama:   { condition: service_healthy }
-      ollama-init: { condition: service_completed_successfully }
-    networks: [data]
+    networks: [data, egress]       # egress: Cloudflare Workers AI (embeddings)
     stop_grace_period: 30s
     deploy:
       replicas: ${WORKER_REPLICAS:-1}

@@ -417,7 +417,7 @@ Soft-delete a document.
 
 ### POST /api/documents/:documentId/reprocess
 
-Re-trigger processing for a failed document.
+Re-trigger processing for a failed document (re-extract, re-chunk, re-embed with the current embedding model). Operators re-index many documents at once — e.g. after the embedding model changes — with `node scripts/reindex-documents.js`, which uses the same re-queue path.
 
 **RBAC:** admin, member
 
@@ -753,9 +753,9 @@ The `Idempotency-Key` header prevents duplicate assistant responses if the same 
 2. Check idempotency key
 3. Load prior conversation history (last `MAX_CONVERSATION_MESSAGES` turns)
 4. Persist user message to database (committed before LLM call)
-5. Embed question → Qdrant tenant-filtered vector search → PostgreSQL RLS cross-verification
+5. Embed question (Cloudflare Workers AI) → Qdrant vector search filtered by tenant and current `embedding_version` → PostgreSQL RLS cross-verification
 6. Build document context + conversation history context
-7. Generate grounded answer via Ollama LLM
+7. Generate grounded answer via the Cloudflare Workers AI LLM (`CLOUDFLARE_LLM_MODEL`)
 8. Persist assistant message + citations atomically
 9. Return structured response
 
@@ -828,7 +828,7 @@ Same shape as above with an additional field:
 | `403`  | User is not a member of the organization in `X-Organization-Id` |
 | `404`  | Conversation not found or belongs to another organization       |
 | `429`  | Chat rate limit exceeded                                        |
-| `503`  | LLM (Ollama) or retrieval (Qdrant) service unavailable          |
+| `503`  | LLM (Cloudflare Workers AI) or retrieval (Qdrant) service unavailable |
 
 ---
 
@@ -836,7 +836,7 @@ Same shape as above with an additional field:
 
 ### POST /api/conversations/:conversationId/messages/stream
 
-Same pipeline as `POST /api/conversations/:conversationId/messages` (authentication → tenant → RBAC → rate limit → conversation check → save user message → tenant-filtered RAG → Ollama), but the answer is delivered incrementally as Server-Sent Events. The server accumulates the answer itself and persists **one** assistant message plus its citations when generation completes.
+Same pipeline as `POST /api/conversations/:conversationId/messages` (authentication → tenant → RBAC → rate limit → conversation check → save user message → tenant-filtered RAG → Cloudflare Workers AI), but the answer is delivered incrementally as Server-Sent Events. The server accumulates the answer itself and persists **one** assistant message plus its citations when generation completes.
 
 **Auth:** Required (cookie `accessToken` or `Authorization: Bearer`) · **Roles:** admin, member, viewer · **Rate limit:** shares the chat budget (`CHAT_RATE_LIMIT` per `CHAT_RATE_WINDOW`) with the non-streaming endpoint.
 
@@ -901,7 +901,7 @@ Each event is one frame: `event: <name>`, `data: <single-line JSON>`, blank line
 | Code                   | Meaning                                                                          |
 | ---------------------- | -------------------------------------------------------------------------------- |
 | `RETRIEVAL_ERROR`      | Embedding, vector search (Qdrant) or PostgreSQL verification failed              |
-| `LLM_STREAM_ERROR`     | The model failed, was unreachable, or its stream ended abnormally                |
+| `LLM_STREAM_ERROR`     | The model failed, was unreachable, or its stream ended abnormally (upstream error event, no `[DONE]`, or idle longer than `CLOUDFLARE_STREAM_IDLE_TIMEOUT_MS`) |
 | `RESPONSE_TOO_LARGE`   | Answer exceeded `MAX_STREAMED_RESPONSE_CHARS`; generation stopped, nothing saved |
 | `STREAM_TIMEOUT`       | Stream exceeded `CHAT_STREAM_TIMEOUT_MS`; generation stopped, nothing saved      |
 | `PERSISTENCE_ERROR`    | Answer generated but could not be saved                                          |
@@ -938,7 +938,7 @@ data: {"conversationId":"0199...","messageId":"0199...","finishReason":"stop"}
 
 #### Disconnects, cancellation and timeouts
 
-- **Client disconnect:** closing the connection aborts the in-flight Ollama request (via `AbortController`), stops processing and releases resources. No assistant message is saved; the user message remains. Audit: `CHAT_STREAM_CANCELLED`. There is no separate cancel endpoint — disconnecting cancels.
+- **Client disconnect:** closing the connection aborts the in-flight Cloudflare Workers AI request (via `AbortController`), stops processing and releases resources. No assistant message is saved; the user message remains. Audit: `CHAT_STREAM_CANCELLED`. There is no separate cancel endpoint — disconnecting cancels.
 - **Timeout:** `CHAT_STREAM_TIMEOUT_MS` bounds the whole stream (retrieval + generation). On expiry the model request is aborted and `error: STREAM_TIMEOUT` is sent.
 - **Shutdown:** on `SIGTERM`/`SIGINT` new streams get `503`, active streams are aborted with `error: SERVER_SHUTTING_DOWN`, then the existing graceful shutdown proceeds.
 
@@ -1007,6 +1007,10 @@ The following environment variables control conversation and chat behaviour.
 | `SSE_HEARTBEAT_INTERVAL_MS`      | `15000`  | Interval between SSE `: heartbeat` comments on streaming chat                    |
 | `CHAT_STREAM_TIMEOUT_MS`         | `120000` | Hard limit for one streaming chat response (retrieval + generation)              |
 | `MAX_STREAMED_RESPONSE_CHARS`    | `10000`  | Max streamed answer length; longer answers are stopped with `RESPONSE_TOO_LARGE` |
+| `CLOUDFLARE_LLM_MAX_TOKENS`      | `256`    | Max tokens the Workers AI model generates per answer (`finishReason: "length"` when hit) |
+| `CLOUDFLARE_STREAM_IDLE_TIMEOUT_MS` | `30000` | Upstream stream idle limit; exceeding it ends the stream with `LLM_STREAM_ERROR` |
+
+Model-provider settings (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, models, retries, timeouts) are documented in `docs/render-env-reference.md` and `.env.production.example`.
 
 ---
 
@@ -1025,7 +1029,7 @@ Client                          API Server                        Services
   │                                │── ragService.answerQuestion ─────►│
   │                                │       embed → Qdrant → PG RLS    │
   │                                │       build context + history     │
-  │                                │       Ollama generate ───────────►│
+  │                                │       Workers AI generate ───────►│
   │                                │◄─ answer + sources ───────────────│
   │                                │── Persist asst msg + citations ──►│ (TX-B committed)
   │◄─ 201 { userMsg, assistantMsg, citations } ──────────────────────┤

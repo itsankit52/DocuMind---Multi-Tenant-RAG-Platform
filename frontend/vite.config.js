@@ -21,6 +21,9 @@ export default defineConfig(({ mode }) => {
       globals: true,
       setupFiles: ['./src/test/setup.js'],
       css: false,
+      // Headroom for CPU contention when every core runs a jsdom worker (a 50-row page's role
+      // queries take ~0.7s alone, >5s under full parallel load). Assertions are unaffected.
+      testTimeout: 15000,
     },
   };
 });

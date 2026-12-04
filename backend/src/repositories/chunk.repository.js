@@ -73,14 +73,18 @@ async function countByDocumentId(client, documentId) {
   return rows[0] ? rows[0].count : 0;
 }
 
-async function markChunksEmbedded(client, chunkIds) {
+/**
+ * Mark chunks as embedded. `embeddingVersion` records which embedding model/version produced
+ * their vectors (used by the re-index script to find documents still on an older model).
+ */
+async function markChunksEmbedded(client, chunkIds, embeddingVersion = null) {
   if (!chunkIds || chunkIds.length === 0) return 0;
   const query = `
     UPDATE document_chunks
-    SET embedded_at = now(), updated_at = now()
+    SET embedded_at = now(), embedding_version = $2, embedding_error = NULL, updated_at = now()
     WHERE id = ANY($1::uuid[]);
   `;
-  const { rowCount } = await client.query(query, [chunkIds]);
+  const { rowCount } = await client.query(query, [chunkIds, embeddingVersion]);
   return rowCount;
 }
 

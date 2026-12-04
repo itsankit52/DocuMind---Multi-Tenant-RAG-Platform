@@ -8,7 +8,7 @@ const { pool, sqlOperation } = require('../../src/db');
 const ragService = require('../../src/rag/rag.service');
 const embeddingService = require('../../src/embeddings/embedding.service');
 const qdrantService = require('../../src/vector/qdrant.service');
-const ollamaService = require('../../src/llm/ollama.service');
+const llmService = require('../../src/llm/llm.service');
 const auditRepo = require('../../src/repositories/audit.repository');
 const jobRepo = require('../../src/repositories/job.repository');
 const docRepo = require('../../src/repositories/document.repository');
@@ -50,7 +50,7 @@ describe('RAG metrics', () => {
   });
 
   test('a retrieval failure is counted as a RAG error and still propagates unchanged', async () => {
-    jest.spyOn(embeddingService, 'embedText').mockRejectedValue(new Error('ollama down'));
+    jest.spyOn(embeddingService, 'embedText').mockRejectedValue(new Error('embedding provider down'));
     const before = {
       errors: await metricValue('rag_queries_total', { mode: 'sync', status: 'error' }),
       stage: await metricValue('rag_errors_total', { stage: 'retrieval' }),
@@ -68,48 +68,69 @@ describe('RAG metrics', () => {
   });
 });
 
-describe('Ollama / embedding / Qdrant metrics', () => {
+// Workers AI REST responses (real fetch Response objects, as the client reads headers + text)
+const cfOk = (result) => new Response(JSON.stringify({ success: true, errors: [], messages: [], result }), {
+  status: 200, headers: { 'content-type': 'application/json' },
+});
+const cfFail = (status, code, message) => new Response(JSON.stringify({ success: false, errors: [{ code, message }], messages: [] }), {
+  status, headers: { 'content-type': 'application/json' },
+});
+
+describe('LLM / embedding / AI provider / Qdrant metrics', () => {
   test('LLM generation success and failure are counted by mode and status', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch')
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ response: 'Answer' }) })
-      .mockRejectedValueOnce(new Error('ECONNREFUSED'));
-    const ok = await metricValue('ollama_requests_total', { mode: 'sync', status: 'success' });
-    const failed = await metricValue('ollama_requests_total', { mode: 'sync', status: 'error' });
+      .mockResolvedValueOnce(cfOk({ response: 'Answer' }))
+      .mockRejectedValue(new Error('ECONNREFUSED'));
+    const ok = await metricValue('llm_requests_total', { mode: 'sync', status: 'success' });
+    const failed = await metricValue('llm_requests_total', { mode: 'sync', status: 'error' });
+    const providerErrors = await metricValue('ai_provider_errors_total', { operation: 'llm_sync', kind: 'network' });
+    const retries = await metricValue('ai_provider_retries_total', { operation: 'llm_sync' });
 
-    await expect(ollamaService.generateAnswer({ userQuestion: 'q', contextText: 'c' })).resolves.toBe('Answer');
-    await expect(ollamaService.generateAnswer({ userQuestion: 'q', contextText: 'c' })).rejects.toThrow(/Failed to connect/);
+    await expect(llmService.generateAnswer({ userQuestion: 'q', contextText: 'c' })).resolves.toBe('Answer');
+    await expect(llmService.generateAnswer({ userQuestion: 'q', contextText: 'c' })).rejects.toMatchObject({ kind: 'network' });
 
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(await metricValue('ollama_requests_total', { mode: 'sync', status: 'success' })).toBe(ok + 1);
-    expect(await metricValue('ollama_requests_total', { mode: 'sync', status: 'error' })).toBe(failed + 1);
+    // one success + (1 + maxRetries) bounded attempts for the network failure
+    expect(fetchSpy).toHaveBeenCalledTimes(2 + llmService.client.maxRetries);
+    expect(await metricValue('llm_requests_total', { mode: 'sync', status: 'success' })).toBe(ok + 1);
+    expect(await metricValue('llm_requests_total', { mode: 'sync', status: 'error' })).toBe(failed + 1);
+    expect(await metricValue('ai_provider_errors_total', { operation: 'llm_sync', kind: 'network' })).toBe(providerErrors + 1);
+    expect(await metricValue('ai_provider_retries_total', { operation: 'llm_sync' })).toBe(retries + llmService.client.maxRetries);
   });
 
   test('an aborted LLM stream counts as aborted and the active gauge is restored', async () => {
     const controller = new AbortController();
     controller.abort();
-    jest.spyOn(global, 'fetch').mockRejectedValue(Object.assign(new Error('aborted'), { name: 'AbortError' }));
-    const active = await metricValue('ollama_streams_active');
-    const before = await metricValue('ollama_requests_total', { mode: 'stream', status: 'aborted' });
-    await expect(ollamaService.generateStream({ userQuestion: 'q', contextText: 'c', signal: controller.signal })).rejects.toThrow();
-    expect(await metricValue('ollama_requests_total', { mode: 'stream', status: 'aborted' })).toBe(before + 1);
-    expect(await metricValue('ollama_streams_active')).toBe(active);
+    const fetchSpy = jest.spyOn(global, 'fetch');
+    const active = await metricValue('llm_streams_active');
+    const before = await metricValue('llm_requests_total', { mode: 'stream', status: 'aborted' });
+    await expect(llmService.generateStream({ userQuestion: 'q', contextText: 'c', signal: controller.signal })).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(await metricValue('llm_requests_total', { mode: 'stream', status: 'aborted' })).toBe(before + 1);
+    expect(await metricValue('llm_streams_active')).toBe(active);
   });
 
   test('embedding calls record requests, errors, texts and batch size', async () => {
+    const vector = new Array(embeddingService.dimension).fill(0.5);
     jest.spyOn(global, 'fetch')
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ embedding: new Array(768).fill(0.5) }) })
-      .mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'boom' });
+      .mockResolvedValueOnce(cfOk({ shape: [1, vector.length], data: [vector] }))
+      .mockResolvedValueOnce(cfOk({ shape: [2, vector.length], data: [vector, vector] }))
+      .mockResolvedValueOnce(cfFail(400, 5004, 'Invalid input'));
     const before = {
-      ok: await metricValue('embedding_requests_total', { operation: 'single', status: 'success' }),
+      single: await metricValue('embedding_requests_total', { operation: 'single', status: 'success' }),
+      batch: await metricValue('embedding_requests_total', { operation: 'batch', status: 'success' }),
       err: await metricValue('embedding_errors_total', { operation: 'batch' }),
       texts: await metricValue('embedding_texts_total'),
       batches: await metricValue('embedding_batch_size_count'),
     };
-    await expect(embeddingService.embedTexts(['one', 'two'], { concurrency: 1 })).rejects.toThrow();
-    expect(await metricValue('embedding_requests_total', { operation: 'single', status: 'success' })).toBe(before.ok + 1);
-    expect(await metricValue('embedding_texts_total')).toBe(before.texts + 1);
+    await expect(embeddingService.embedText('one')).resolves.toHaveLength(vector.length);
+    await expect(embeddingService.embedTexts(['one', 'two'])).resolves.toHaveLength(2);
+    await expect(embeddingService.embedTexts(['three'])).rejects.toMatchObject({ kind: 'invalid_request' });
+
+    expect(await metricValue('embedding_requests_total', { operation: 'single', status: 'success' })).toBe(before.single + 1);
+    expect(await metricValue('embedding_requests_total', { operation: 'batch', status: 'success' })).toBe(before.batch + 1);
+    expect(await metricValue('embedding_texts_total')).toBe(before.texts + 3);
     expect(await metricValue('embedding_errors_total', { operation: 'batch' })).toBe(before.err + 1);
-    expect(await metricValue('embedding_batch_size_count')).toBe(before.batches + 1);
+    expect(await metricValue('embedding_batch_size_count')).toBe(before.batches + 2);
   });
 
   test('Qdrant operations are labelled by operation type only', async () => {

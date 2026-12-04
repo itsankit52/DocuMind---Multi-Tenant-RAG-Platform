@@ -12,7 +12,7 @@
  *
  *   runStream()      — runs AFTER SSE headers are committed; failures become `error` events:
  *                      start → Step 8 grounding (embedding, Qdrant org filter, PG RLS cross-check,
- *                      context) → Ollama streaming → token* → persist ONE assistant message
+ *                      context) → LLM streaming → token* → persist ONE assistant message
  *                      + citations (one transaction) → citation* → done
  *
  * Invariants:
@@ -29,7 +29,7 @@ const messageRepo = require('../repositories/message.repository');
 const citationRepo = require('../repositories/citation.repository');
 const auditRepo = require('../repositories/audit.repository');
 const ragService = require('../rag/rag.service');
-const ollamaService = require('../llm/ollama.service');
+const llmService = require('../llm/llm.service');
 const chatService = require('./chat.service');
 const AppError = require('../utils/AppError');
 const { ABORT_CODES, ABORT_MESSAGES } = require('../sse/sse-session');
@@ -288,10 +288,10 @@ class ChatStreamService {
   // Private helpers
   // ─────────────────────────────────────────────────────────────────────────
 
-  /** Stream tokens from Ollama, enforcing the response-size limit. */
+  /** Stream tokens from the LLM provider, enforcing the response-size limit. */
   async _generate(grounding, signal, emit) {
     const maxChars = env.MAX_STREAMED_RESPONSE_CHARS || 10000;
-    // Internal controller lets us stop Ollama on size overflow as well as on client abort
+    // Internal controller lets us stop the upstream LLM request on size overflow as well as on client abort
     const llmController = new AbortController();
     const forwardAbort = () => llmController.abort(signal.reason);
     signal.addEventListener('abort', forwardAbort, { once: true });
@@ -300,7 +300,7 @@ class ChatStreamService {
     let tooLarge = false;
 
     try {
-      const { finishReason } = await ollamaService.generateStream({
+      const { finishReason } = await llmService.generateStream({
         userQuestion: grounding.trimmedQuestion,
         contextText: grounding.fullContextText,
         signal: llmController.signal,

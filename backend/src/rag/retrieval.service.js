@@ -1,8 +1,9 @@
 /**
  * RAG Retrieval Service
  * Implements two-stage tenant-safe document retrieval:
- * 1. Question embedding generation via Ollama (nomic-embed-text, 768 dimensions)
- * 2. Qdrant vector similarity search filtered strictly by organization_id
+ * 1. Question embedding generation via the embedding provider (Cloudflare Workers AI)
+ * 2. Qdrant vector similarity search filtered strictly by organization_id AND by the embedding
+ *    version, so question vectors are only ever compared with vectors from the same model
  * 3. PostgreSQL RLS cross-verification of chunk content and document status
  */
 
@@ -57,7 +58,7 @@ class RetrievalService {
     try {
       // Cached per organization in Redis (fail-open); retrieval below always runs live
       queryVector = await embeddingCache.getOrCompute(
-        { organizationId, model: embeddingService.model, question: validatedQuestion },
+        { organizationId, model: embeddingService.version, question: validatedQuestion },
         () => embeddingService.embedText(validatedQuestion),
       );
     } catch (embErr) {
@@ -71,8 +72,14 @@ class RetrievalService {
         vector: queryVector,
         organizationId,
         limit: k * 2, // Fetch extra to allow post-filtering
+        filter: { must: [{ key: 'embedding_version', match: { value: embeddingService.version } }] },
       });
     } catch (qdrantErr) {
+      // The versioned collection is created by the worker on first indexing: until then nothing
+      // has been indexed for any organization, which is "no results", not an outage.
+      if (qdrantService.isMissingCollectionError(qdrantErr)) {
+        return [];
+      }
       throw new AppError(`Vector search error: ${qdrantErr.message}`, 503);
     }
 

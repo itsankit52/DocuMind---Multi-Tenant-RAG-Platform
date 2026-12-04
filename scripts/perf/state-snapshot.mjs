@@ -49,7 +49,7 @@ snap.redisKeyspace = (await r.info('keyspace')).split('\n').filter((l) => /^db\d
 await r.quit();
 
 const { stdout: cs } = await run('docker', ['ps', '-a', '--filter', 'name=documind-', '--format', '{{.ID}}|{{.Names}}|{{.CreatedAt}}|{{.Status}}']);
-snap.containers = cs.trim().split('\n').filter((l) => !/documind-prod-|prometheus|grafana|ollama/.test(l)).map((l) => l.replace(/\|Up .*$/, '|Up'));
+snap.containers = cs.trim().split('\n').filter((l) => !/documind-prod-|prometheus|grafana/.test(l)).map((l) => l.replace(/\|Up .*$/, '|Up'));
 const { stdout: vs } = await run('docker', ['volume', 'ls', '--format', '{{.Name}}']);
 snap.volumes = vs.trim().split('\n');
 

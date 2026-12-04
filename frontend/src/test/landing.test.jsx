@@ -93,6 +93,6 @@ describe('Landing page', () => {
     resetApiMocks();
     signedOut();
     renderApp('/documents');
-    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Sign in to continue' })).toBeInTheDocument();
   });
 });

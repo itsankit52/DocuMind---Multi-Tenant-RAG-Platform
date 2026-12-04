@@ -30,7 +30,7 @@ const expectHealthy = (result) => {
 };
 
 /**
- * Default dependency checks. Required ones gate readiness; Redis and Ollama are optional (the rate limiter
+ * Default dependency checks. Required ones gate readiness; Redis, RabbitMQ and Cloudflare Workers AI are optional (the rate limiter
  * fails open; chat/RAG report their own 503) -> "degraded".
  * Modules are loaded lazily so importing this file never opens connections.
  */
@@ -57,9 +57,18 @@ const DEFAULT_CHECKS = {
     },
   },
   qdrant: { required: true, run: async () => expectHealthy(await require('../vector/qdrant.service').healthCheck()) },
-  // Optional: an LLM outage degrades chat/RAG (they return 503 themselves) but must not take
-  // the whole API out of rotation — auth, documents and conversation history keep working.
-  ollama: { required: false, run: async () => expectHealthy(await require('../llm/ollama.service').healthCheck()) },
+  // Optional: a Workers AI outage degrades chat/RAG/processing (they report their own errors) but
+  // must not take the whole API out of rotation — auth, documents and history keep working.
+  // Lightweight: verifies token + model availability via the models/search metadata endpoint
+  // (no inference, no neurons) and is cached for CLOUDFLARE_HEALTH_CACHE_TTL_MS.
+  cloudflare_ai: {
+    required: false,
+    run: async () => {
+      const llm = require('../llm/llm.service');
+      const embeddings = require('../embeddings/embedding.service');
+      expectHealthy(await llm.client.healthCheck([llm.model, embeddings.model]));
+    },
+  },
 };
 
 async function runChecks(checks, timeoutMs) {

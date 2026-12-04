@@ -11,7 +11,15 @@ class QdrantService {
     this.baseUrl = config.baseUrl || env.QDRANT_URL || 'http://localhost:6333';
     this.collectionName = config.collectionName || env.QDRANT_COLLECTION || 'documind_chunks';
     this.apiKey = config.apiKey !== undefined ? config.apiKey : (env.QDRANT_API_KEY || '');
-    this.dimension = config.dimension || env.EMBEDDING_DIMENSION || 768;
+    this.dimension = config.dimension || env.CLOUDFLARE_EMBEDDING_DIMENSION;
+    // collection|version pairs already verified by ensureCollection in this process
+    this._verifiedCollections = new Set();
+  }
+
+  /** True when a Qdrant error means "this collection does not exist". */
+  isMissingCollectionError(err) {
+    const message = (err && err.message) || '';
+    return /\(404\)/.test(message) && /not found|doesn't exist|does not exist/i.test(message);
   }
 
   /**
@@ -89,10 +97,43 @@ class QdrantService {
   }
 
   /**
-   * Ensure the collection exists with specified dimensions and cosine distance metric.
+   * Ensure the collection exists with the specified dimension and distance metric.
+   *
+   * With `embeddingVersion` it also guarantees the collection only ever holds vectors from that
+   * embedding model/version: an existing collection with a different vector size, or containing
+   * any point whose `embedding_version` differs (including legacy points without one), is
+   * rejected with a permanent error instead of being mixed into. Verified once per process.
    */
-  async ensureCollection(collectionName = this.collectionName, dimension = this.dimension, distance = 'Cosine') {
+  async ensureCollection(collectionName = this.collectionName, dimension = this.dimension, distance = 'Cosine', { embeddingVersion } = {}) {
+    const cacheKey = `${collectionName}|${dimension}|${embeddingVersion || ''}`;
+    if (this._verifiedCollections.has(cacheKey)) return true;
+
     const exists = await this.collectionExists(collectionName);
+    if (exists) {
+      const info = await this.getCollectionInfo(collectionName);
+      const vectors = info && info.config && info.config.params && info.config.params.vectors;
+      const size = vectors && typeof vectors.size === 'number' ? vectors.size : null;
+      if (size !== null && size !== dimension) {
+        throw this._incompatible(`Qdrant collection '${collectionName}' has vector size ${size}, but the embedding model produces ${dimension}.`);
+      }
+      if (embeddingVersion) {
+        const foreign = await this._request(`/collections/${collectionName}/points/scroll`, {
+          method: 'POST',
+          body: JSON.stringify({
+            filter: { must_not: [{ key: 'embedding_version', match: { value: embeddingVersion } }] },
+            limit: 1,
+            with_payload: false,
+            with_vector: false,
+          }),
+        });
+        if (foreign && foreign.result && Array.isArray(foreign.result.points) && foreign.result.points.length > 0) {
+          throw this._incompatible(
+            `Qdrant collection '${collectionName}' contains vectors from a different embedding model/version; ` +
+            `refusing to mix them with '${embeddingVersion}'. Point QDRANT_COLLECTION at a new versioned collection.`,
+          );
+        }
+      }
+    }
     if (!exists) {
       console.log(`[Qdrant] Creating collection '${collectionName}' with vector size ${dimension} (${distance})...`);
       await this._request(`/collections/${collectionName}`, {
@@ -110,7 +151,19 @@ class QdrantService {
       await this.createPayloadIndex(collectionName, 'document_id', 'keyword');
       console.log(`[Qdrant] Collection '${collectionName}' created successfully.`);
     }
+    if (embeddingVersion) {
+      // Idempotent; also backfills the index on collections created before this field existed
+      await this.createPayloadIndex(collectionName, 'embedding_version', 'keyword');
+    }
+    this._verifiedCollections.add(cacheKey);
     return true;
+  }
+
+  _incompatible(message) {
+    const err = new Error(message);
+    err.name = 'IncompatibleCollectionError';
+    err.permanent = true;
+    return err;
   }
 
   /**
@@ -227,7 +280,7 @@ class QdrantService {
    *
    * @param {object} params - { organizationId, documentId, collectionName }
    */
-  async deleteByDocument({ organizationId, documentId, collectionName = this.collectionName }) {
+  async deleteByDocument({ organizationId, documentId, collectionName = this.collectionName, ignoreMissingCollection = false }) {
     if (!organizationId || !documentId) {
       throw new Error('organizationId and documentId are required to delete document vectors safely.');
     }
@@ -239,12 +292,17 @@ class QdrantService {
       ],
     };
 
-    const res = await this._request(`/collections/${collectionName}/points/delete?wait=true`, {
-      method: 'POST',
-      body: JSON.stringify({ filter }),
-    });
-
-    return res;
+    try {
+      return await this._request(`/collections/${collectionName}/points/delete?wait=true`, {
+        method: 'POST',
+        body: JSON.stringify({ filter }),
+      });
+    } catch (err) {
+      if (ignoreMissingCollection && this.isMissingCollectionError(err)) {
+        return { status: 'acknowledged', result: null };
+      }
+      throw err;
+    }
   }
 
   /**

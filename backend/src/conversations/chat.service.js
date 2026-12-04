@@ -4,11 +4,11 @@
  *
  *   Authenticate → Resolve Tenant → Validate Conversation → Check Idempotency
  *   → Persist User Message → Build Context (history + retrieved docs)
- *   → Call RAG / Ollama → Persist Assistant Message + Citations (atomically)
+ *   → Call RAG / LLM → Persist Assistant Message + Citations (atomically)
  *   → Return structured response
  *
  * Design decisions:
- *   - The PostgreSQL transaction is NOT held open during Ollama generation.
+ *   - The PostgreSQL transaction is NOT held open during LLM generation.
  *     User message is committed first; assistant + citations are committed after.
  *     This avoids holding a long-lived TX while waiting on the LLM.
  *   - organization_id is ALWAYS derived from the authenticated tenant context.
@@ -172,7 +172,7 @@ class ChatService {
 
     // ── 7. Execute RAG pipeline ───────────────────────────────────────────
     // ragService.answerQuestion handles: embedding → Qdrant → PostgreSQL RLS
-    // cross-check → context construction → Ollama generation → audit log.
+    // cross-check → context construction → LLM generation → audit log.
     let ragResult;
     try {
       ragResult = await ragService.answerQuestion({
@@ -271,7 +271,7 @@ class ChatService {
    * Builds a conversation history string to inject into the RAG prompt.
    *
    * Security: history is wrapped in explicit delimiters and labelled as
-   * "prior conversation history". The system prompt in ollama.service.js
+   * "prior conversation history". The system prompt in the LLM provider (src/ai/providers/cloudflare-llm.provider.js)
    * takes precedence, so injected role-playing or override instructions
    * within history cannot override the system prompt.
    *

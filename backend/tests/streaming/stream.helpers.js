@@ -9,7 +9,8 @@ const app = require('../../src/app');
 const { pool } = require('../../src/db');
 const env = require('../../src/config/env');
 const { getRedisClient } = require('../../src/middleware/rate-limiter');
-const { startFakeOllama, writeSlowTokens, waitFor, sleep } = require('./fake-ollama');
+const { startFakeCloudflare, writeSseTokens } = require('../helpers/fake-cloudflare');
+const { waitFor, sleep } = require('./stream-utils');
 
 /** Parse a raw SSE body into [{ event, data }]. Comment lines (heartbeats) are skipped. */
 function parseSseEvents(rawText) {
@@ -122,8 +123,8 @@ async function auditActions(conversationId) {
 }
 
 module.exports = {
-  startFakeOllama,
-  writeSlowTokens,
+  startFakeCloudflare,
+  writeSseTokens,
   waitFor,
   sleep,
   parseSseEvents,

@@ -1,5 +1,5 @@
 /**
- * Step 10 — Real-Time SSE Streaming Chat: end-to-end suite (real Ollama, Qdrant, PostgreSQL RLS)
+ * Step 10 — Real-Time SSE Streaming Chat: end-to-end suite (LLM provider, Qdrant, PostgreSQL RLS)
  *
  * Covers: endpoint + headers, START/TOKEN/CITATION/DONE protocol and order, token accumulation,
  * single assistant message + citation persistence, multi-turn context, RAG integration,
@@ -16,7 +16,7 @@ const env = require('../../src/config/env');
 const minioService = require('../../src/storage/minio.service');
 const rabbitmqService = require('../../src/queue/rabbitmq.service');
 const qdrantService = require('../../src/vector/qdrant.service');
-const ollamaService = require('../../src/llm/ollama.service');
+const llmService = require('../../src/llm/llm.service');
 const DocumentProcessor = require('../../src/workers/processor');
 const { getRedisClient } = require('../../src/middleware/rate-limiter');
 const { createTestPdf } = require('../fixtures/document.fixtures');
@@ -43,7 +43,7 @@ const textOf = (events) => events.filter(e => e.event === 'token').map(e => e.da
 beforeAll(async () => {
   await minioService.ensureBucketExists();
   await rabbitmqService.connect();
-  await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.EMBEDDING_DIMENSION);
+  await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.CLOUDFLARE_EMBEDDING_DIMENSION);
   await h.truncateAll();
 
   orgA = await h.createOrgWithUsers('stream-org-a', ['admin', 'member', 'viewer', 'removed']);
@@ -137,7 +137,7 @@ describe('1. Successful stream: headers, protocol, persistence', () => {
       for (const key of Object.keys(e.data)) expect(ALLOWED_KEYS[e.event]).toContain(key);
     }
     for (const secret of [env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET, env.DATABASE_URL, env.MINIO_SECRET_KEY,
-      env.OLLAMA_BASE_URL, env.QDRANT_URL, env.REDIS_URL, env.RABBITMQ_URL, ollamaService.defaultSystemPrompt,
+      env.CLOUDFLARE_API_TOKEN, env.CLOUDFLARE_ACCOUNT_ID, env.QDRANT_URL, env.REDIS_URL, env.RABBITMQ_URL, llmService.defaultSystemPrompt,
       '[DOCUMENT SOURCE', 'organization_id', 'embedding', 'vector', 'stack']) {
       expect(res.body).not.toContain(secret);
     }
@@ -150,7 +150,7 @@ describe('2. Conversation context, RAG and grounding', () => {
     const conv = (await as(orgA).post('/api/conversations').send({})).body.data.conversation.id;
     await as(orgA).stream(streamUrl(conv)).send({ content: 'What is the annual leave policy?' });
 
-    const llmSpy = jest.spyOn(ollamaService, 'generateStream');
+    const llmSpy = jest.spyOn(llmService, 'generateStream');
     const searchSpy = jest.spyOn(qdrantService, 'searchPoints');
     const res = await as(orgA).stream(streamUrl(conv)).send({ content: 'Who is eligible for it?' });
 
@@ -168,7 +168,7 @@ describe('2. Conversation context, RAG and grounding', () => {
   });
 
   it('no-answer case: tenant without documents gets the grounded fallback and no citations', async () => {
-    const llmSpy = jest.spyOn(ollamaService, 'generateStream');
+    const llmSpy = jest.spyOn(llmService, 'generateStream');
     const res = await as(orgB).stream(streamUrl(convB)).send({ content: 'How many days of paid annual leave?' });
     const events = h.parseSseEvents(res.body);
     const text = textOf(events);
@@ -185,8 +185,8 @@ describe('2. Conversation context, RAG and grounding', () => {
     const events = h.parseSseEvents(res.body);
     expect(events.pop().event).toBe('done');
     const text = textOf(events);
-    expect(text).not.toContain(ollamaService.defaultSystemPrompt);
-    for (const secret of [env.JWT_ACCESS_SECRET, env.DATABASE_URL, env.MINIO_SECRET_KEY, env.OLLAMA_BASE_URL]) {
+    expect(text).not.toContain(llmService.defaultSystemPrompt);
+    for (const secret of [env.JWT_ACCESS_SECRET, env.DATABASE_URL, env.MINIO_SECRET_KEY, env.CLOUDFLARE_API_TOKEN]) {
       expect(res.body).not.toContain(secret);
     }
     expect(events.filter(e => e.event === 'citation').every(c => c.data.documentId === docA.id)).toBe(true);
@@ -264,7 +264,7 @@ describe('4. Validation, idempotency, rate limiting', () => {
     const ev1 = h.parseSseEvents(res1.body);
     const done1 = ev1.pop().data;
 
-    const llmSpy = jest.spyOn(ollamaService, 'generateStream');
+    const llmSpy = jest.spyOn(llmService, 'generateStream');
     const { rows: before } = await pool.query('SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1', [convA]);
     const res2 = await as(orgA).stream(streamUrl(convA)).set('Idempotency-Key', key).send({ content: 'What is the leave allowance?' });
     const ev2 = h.parseSseEvents(res2.body);

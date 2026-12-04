@@ -81,7 +81,7 @@ const m = {
   chunksCreated: counter('document_chunks_created_total', 'Chunks produced by the chunker'),
 
   // ── Embeddings ──────────────────────────────────────────────────────────
-  embeddingRequests: counter('embedding_requests_total', 'Embedding calls to Ollama', ['operation', 'status']),
+  embeddingRequests: counter('embedding_requests_total', 'Embedding calls (Cloudflare Workers AI)', ['operation', 'status']),
   embeddingDuration: histogram('embedding_duration_seconds', 'Embedding latency', ['operation'], SLOW_BUCKETS),
   embeddingErrors: counter('embedding_errors_total', 'Embedding failures', ['operation']),
   embeddingTexts: counter('embedding_texts_total', 'Texts (chunks / questions) embedded successfully'),
@@ -100,10 +100,15 @@ const m = {
   ragRetrievalEmpty: counter('rag_retrieval_empty_total', 'Retrievals that returned no usable chunks'),
   ragErrors: counter('rag_errors_total', 'RAG failures by stage', ['stage']),
 
-  // ── Ollama LLM ──────────────────────────────────────────────────────────
-  ollamaRequests: counter('ollama_requests_total', 'LLM generation calls', ['mode', 'status']),
-  ollamaDuration: histogram('ollama_request_duration_seconds', 'LLM generation latency', ['mode'], SLOW_BUCKETS),
-  ollamaStreamsActive: gauge('ollama_streams_active', 'LLM streaming generations in progress'),
+  // ── LLM (Cloudflare Workers AI) ─────────────────────────────────────────
+  llmRequests: counter('llm_requests_total', 'LLM generation calls', ['mode', 'status']),
+  llmDuration: histogram('llm_request_duration_seconds', 'LLM generation latency', ['mode'], SLOW_BUCKETS),
+  llmStreamsActive: gauge('llm_streams_active', 'LLM streaming generations in progress'),
+
+  // ── AI provider transport (Cloudflare Workers AI REST) ──────────────────
+  // operation: embedding | llm_sync | llm_stream; kind: bounded CloudflareAIError kinds
+  aiProviderRetries: counter('ai_provider_retries_total', 'Transient AI provider failures that were retried', ['operation']),
+  aiProviderErrors: counter('ai_provider_errors_total', 'AI provider calls that failed after retries, by error kind', ['operation', 'kind']),
 
   // ── SSE ─────────────────────────────────────────────────────────────────
   sseStreamsStarted: counter('sse_streams_started_total', 'SSE streams opened'),

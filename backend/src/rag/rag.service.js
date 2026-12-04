@@ -12,7 +12,7 @@
 const env = require('../config/env');
 const retrievalService = require('./retrieval.service');
 const contextService = require('./context.service');
-const ollamaService = require('../llm/ollama.service');
+const llmService = require('../llm/llm.service');
 const auditRepo = require('../repositories/audit.repository');
 const AppError = require('../utils/AppError');
 
@@ -142,10 +142,10 @@ ${contextText}`
       };
     }
 
-    // Step 5: Generate grounded answer via Ollama LLM
+    // Step 5: Generate grounded answer via the LLM provider (Cloudflare Workers AI)
     let answer;
     try {
-      answer = await ollamaService.generateAnswer({
+      answer = await llmService.generateAnswer({
         userQuestion: trimmedQuestion,
         contextText: fullContextText,
       });

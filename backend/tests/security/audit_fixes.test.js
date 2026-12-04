@@ -8,7 +8,7 @@
  *  - conversation rename/delete limited to owner or admin
  *  - stale 'processing' jobs can be reclaimed; stage updates keep error_log
  *  - outbox relay republishes events whose direct publish never happened
- *  - readiness no longer requires Ollama
+ *  - readiness does not require the AI provider (Cloudflare Workers AI)
  */
 
 const supertest = require('supertest');
@@ -218,8 +218,9 @@ describe('Outbox relay', () => {
 });
 
 describe('Readiness', () => {
-  test('Ollama is an optional readiness dependency', () => {
-    expect(DEFAULT_CHECKS.ollama.required).toBe(false);
+  test('Cloudflare Workers AI is an optional readiness dependency', () => {
+    expect(DEFAULT_CHECKS.cloudflare_ai.required).toBe(false);
+    expect(DEFAULT_CHECKS.ollama).toBeUndefined();
     expect(DEFAULT_CHECKS.postgres.required).toBe(true);
   });
 });

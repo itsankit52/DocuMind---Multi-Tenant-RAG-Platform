@@ -12,7 +12,7 @@ The system is a multi-tenant web application. It consists of:
     - **MinIO** for raw files.
     - **PostgreSQL** for structured metadata and user/tenant management.
     - **Qdrant** for vector embeddings of document chunks.
-- **AI Engine**: Ollama providing both the embedding model and the generative LLM locally.
+- **AI Engine**: Cloudflare Workers AI (external, HTTPS) providing both the embedding model (`@cf/baai/bge-base-en-v1.5`) and the generative LLM (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`), called server-side only by the API and the worker.
 
 ## 3. RAG (Retrieval-Augmented Generation) in this Project
 RAG is the technique of "augmenting" a Large Language Model's prompt with specific, retrieved data from a private source before asking the model to generate a response. Instead of relying on the LLM's general training data (which doesn't include private company docs), the system:
@@ -28,19 +28,19 @@ RAG is the technique of "augmenting" a Large Language Model's prompt with specif
     - **Extraction**: Text is extracted from the file.
     - **Cleaning**: Text is normalized.
     - **Chunking**: Text is split into smaller, overlapping segments (chunks) to fit LLM context windows.
-    - **Embedding**: Each chunk is sent to **Ollama (`nomic-embed-text`)** to be converted into a numerical vector.
+    - **Embedding**: Chunks are sent in batches to **Cloudflare Workers AI (`@cf/baai/bge-base-en-v1.5`, 768-d, `cls` pooling)** to be converted into numerical vectors.
 5. **Indexing**:
-    - **Vector Store**: Embeddings + `tenant_id` + `doc_id` are stored in **Qdrant**.
+    - **Vector Store**: Embeddings + `tenant_id` + `doc_id` + `embedding_version` (`<model>#<pooling>`) are stored in a versioned **Qdrant** collection.
     - **Relational Store**: Document metadata and processing status are stored in **PostgreSQL**.
 
 ## 5. Question Answering Workflow
 1. **Query**: User submits a question.
 2. **Context Identification**: The system identifies the user's `tenant_id` via their session/token.
-3. **Query Embedding**: The question is converted into a vector using **Ollama**.
-4. **Filtered Retrieval**: **Qdrant** is searched for the most similar vectors, but **filtered strictly** by the `tenant_id`.
+3. **Query Embedding**: The question is converted into a vector using **Cloudflare Workers AI** (same model as the chunks; cached in Redis under a key that includes the embedding version).
+4. **Filtered Retrieval**: **Qdrant** is searched for the most similar vectors, but **filtered strictly** by the `tenant_id` and the current `embedding_version`.
 5. **Context Construction**: The retrieved text chunks are combined into a prompt (e.g., *"Using the following context: [Chunks], answer the question: [Question]"*).
-6. **Generation**: The prompt is sent to the local LLM via **Ollama**.
-7. **Streaming**: The response is streamed back to the frontend via **SSE**.
+6. **Generation**: The prompt is sent to the LLM on **Cloudflare Workers AI**.
+7. **Streaming**: Cloudflare's SSE token stream is adapted and streamed back to the frontend via DocuMind's own **SSE** contract.
 8. **Citations**: The system maps the retrieved chunks back to their original documents/pages.
 
 ## 6. Multi-tenancy Strategy
@@ -72,21 +72,21 @@ Qdrant stores vectors along with "payloads" (metadata). To ensure isolation:
 | **Qdrant** | Semi-structured (Vectors) | Stores mathematical representations of text. | The Brain (Semantic Meaning) |
 
 ## 10. Role of RabbitMQ
-Document processing is "heavy": it involves file I/O, text extraction, multiple API calls to Ollama for embeddings, and database writes. If this happened in the request-response cycle, the API would timeout.
+Document processing is "heavy": it involves file I/O, text extraction, multiple HTTPS calls to Cloudflare Workers AI for embeddings, and database writes. If this happened in the request-response cycle, the API would timeout.
 **RabbitMQ** decouples the upload from the processing:
 - The API acknowledges the upload immediately.
 - The Worker processes the file in the background.
 - This provides scalability (we can add more workers) and reliability (failed jobs can be retried).
 
-## 11. Ollama's Dual Role
-Ollama acts as the local AI server:
-1. **Embedding Model (`nomic-embed-text`)**: Converts text chunks and user questions into vectors. This is a "encoder" model—it doesn't talk; it just creates coordinates in a high-dimensional space.
-2. **LLM (Inference)**: Takes the final RAG prompt and generates the natural language answer. This is a "decoder" model—it reads the context and writes a response.
+## 11. Cloudflare Workers AI's Dual Role
+Cloudflare Workers AI acts as the hosted AI provider (REST API, no local model hosting):
+1. **Embedding Model (`@cf/baai/bge-base-en-v1.5`)**: Converts text chunks and user questions into 768-dimensional vectors. This is a "encoder" model—it doesn't talk; it just creates coordinates in a high-dimensional space.
+2. **LLM (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)**: Takes the final RAG prompt and generates the natural language answer. This is a "decoder" model—it reads the context and writes a response.
 
 ## 12. Role of Redis
 Redis provides high-performance, in-memory storage for:
-- **Caching**: Storing frequently asked questions or common retrieval results to reduce LLM load.
-- **Rate Limiting**: Ensuring a single tenant doesn't overwhelm the local LLM (which has limited GPU/CPU resources).
+- **Caching**: Storing query embeddings (keyed by embedding version) to reduce provider calls.
+- **Rate Limiting**: Ensuring a single tenant doesn't exhaust the shared Workers AI allocation (daily neuron budget and provider rate limits).
 - **Session State**: Tracking temporary user states or socket identifiers.
 
 ## 13. SSE for Chat Interface
@@ -99,26 +99,26 @@ Unlike traditional REST (where you wait for the whole answer) or WebSockets (whi
 ## 14. Backend Component Responsibilities
 - **API Gateway (Express)**: Auth, validation, tenant context establishment, orchestration.
 - **Ingestion Worker**: PDF parsing, chunking, embedding generation, indexing.
-- **RAG Orchestrator**: Question embedding, Qdrant retrieval, prompt engineering, Ollama communication.
+- **RAG Orchestrator**: Question embedding, Qdrant retrieval, prompt engineering, Cloudflare Workers AI communication.
 - **Tenant Manager**: Handling organization creation, membership, and permissions.
 
 ## 15. End-to-End Data Flow
 
 ### Document Flow
-`User` $\rightarrow$ `API` $\rightarrow$ `MinIO` $\rightarrow$ `RabbitMQ` $\rightarrow$ `Worker` $\rightarrow$ `Ollama (Embed)` $\rightarrow$ `Qdrant` & `Postgres`
+`User` $\rightarrow$ `API` $\rightarrow$ `MinIO` $\rightarrow$ `RabbitMQ` $\rightarrow$ `Worker` $\rightarrow$ `Workers AI (Embed)` $\rightarrow$ `Qdrant` & `Postgres`
 
 ### Query Flow
-`User` $\rightarrow$ `API (Auth/Tenant Check)` $\rightarrow$ `Ollama (Embed Query)` $\rightarrow$ `Qdrant (Filtered Search)` $\rightarrow$ `Postgres (Metadata)` $\rightarrow$ `Ollama (LLM Gen)` $\rightarrow$ `SSE Stream` $\rightarrow$ `User`
+`User` $\rightarrow$ `API (Auth/Tenant Check)` $\rightarrow$ `Workers AI (Embed Query)` $\rightarrow$ `Qdrant (Filtered Search)` $\rightarrow$ `Postgres (Metadata)` $\rightarrow$ `Workers AI (LLM Gen)` $\rightarrow$ `SSE Stream` $\rightarrow$ `User`
 
 ## 16. Major Security Risks
 1. **Cross-Tenant Leakage**: The biggest risk. Prevented by RLS and Qdrant filters.
 2. **Prompt Injection**: Users trying to "trick" the LLM into ignoring the context or revealing system prompts.
 3. **Unauthorized Uploads**: Users uploading malicious files or exceeding quotas.
-4. **Resource Exhaustion**: A single tenant consuming all GPU resources for LLM inference (denial of service).
+4. **Resource Exhaustion**: A single tenant consuming the shared Workers AI neuron allocation (denial of service / cost).
 
 ## 17. Major Technical Challenges
 - **Chunking Strategy**: Finding the right chunk size and overlap to maintain semantic meaning without exceeding context windows.
-- **Local LLM Latency**: Optimizing Ollama for acceptable response times on local hardware.
+- **Provider Limits & Cost**: Staying within Workers AI quotas and rate limits (bounded retries, quota alerts) while keeping response times acceptable.
 - **RLS Implementation**: Ensuring the tenant context is correctly passed from the Node.js app to the PostgreSQL session.
 - **Citation Accuracy**: Precisely mapping a retrieved vector back to a specific page/section in the original PDF.
 
@@ -128,9 +128,9 @@ Unlike traditional REST (where you wait for the whole answer) or WebSockets (whi
 | **Documents** | PDFs, Plain Text | Word, Excel, Scanned Images (OCR) |
 | **Search** | Pure Vector Search | Hybrid Search (Keyword + Vector) |
 | **Auth** | Simple JWT / Role-based | SSO, SAML, Complex Permission Trees |
-| **LLM** | Single local model | Model routing (Small model for easy, Large for hard) |
+| **LLM** | Single hosted model (Workers AI) | Model routing (Small model for easy, Large for hard) |
 | **RAG** | Basic Context Window | Re-ranking (Cross-encoders) for better precision |
-| **Scaling** | Single-node Local | Distributed Workers, Qdrant Cluster |
+| **Scaling** | Single-node + hosted AI | Distributed Workers, Qdrant Cluster |
 
 ## Architecture Diagram
 
@@ -161,7 +161,7 @@ graph TD
     end
 
     subgraph AI_Engine
-        Ollama[Ollama Local AI]
+        CFAI["Cloudflare Workers AI (external, HTTPS)"]
     end
 
     %% Document Flow
@@ -170,7 +170,7 @@ graph TD
     Express --> MIO
     Express --> RMQ
     RMQ --> Worker
-    Worker --> Ollama
+    Worker --> CFAI
     Worker --> QD
     Worker --> PG
 
@@ -179,9 +179,9 @@ graph TD
     Express --> Auth
     Auth --> PG
     Express --> RAG
-    RAG --> Ollama
+    RAG --> CFAI
     RAG --> QD
-    RAG --> Ollama
+    RAG --> CFAI
     RAG -- "SSE Stream" --> React
 
     %% Infrastructure

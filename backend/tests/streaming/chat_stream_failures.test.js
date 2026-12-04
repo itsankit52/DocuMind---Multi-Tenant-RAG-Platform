@@ -1,10 +1,11 @@
 /**
  * Step 10 — Streaming failure paths, cancellation and concurrency
  *
- * Real PostgreSQL (RLS), real embeddings + Qdrant retrieval; the generation model is a
- * fake Ollama HTTP server so chunking, failures, slowness and aborts are deterministic.
+ * Real PostgreSQL (RLS), embeddings + Qdrant retrieval; the generation model is a per-suite
+ * fake Cloudflare Workers AI server (SSE) so chunking, failures, slowness and aborts are
+ * deterministic.
  *
- * Covers: split network chunks end-to-end, event order, Ollama/Qdrant/embedding/PostgreSQL
+ * Covers: split network chunks end-to-end, event order, LLM/Qdrant/embedding/PostgreSQL
  * failures, persistence failure, client disconnect + upstream abort, timeout, max response
  * size, graceful shutdown, heartbeat, concurrent cross-tenant stream isolation, no leakage.
  */
@@ -17,7 +18,7 @@ const minioService = require('../../src/storage/minio.service');
 const rabbitmqService = require('../../src/queue/rabbitmq.service');
 const qdrantService = require('../../src/vector/qdrant.service');
 const embeddingService = require('../../src/embeddings/embedding.service');
-const ollamaService = require('../../src/llm/ollama.service');
+const llmService = require('../../src/llm/llm.service');
 const chunkRepo = require('../../src/repositories/chunk.repository');
 const citationRepo = require('../../src/repositories/citation.repository');
 const DocumentProcessor = require('../../src/workers/processor');
@@ -31,7 +32,7 @@ let fake;
 let orgA, orgB;
 let docA, docB;
 let convA, convB;
-const originalBaseUrl = ollamaService.baseUrl;
+const originalBaseUrl = llmService.client.baseUrl;
 const originalEnv = {
   CHAT_STREAM_TIMEOUT_MS: env.CHAT_STREAM_TIMEOUT_MS,
   MAX_STREAMED_RESPONSE_CHARS: env.MAX_STREAMED_RESPONSE_CHARS,
@@ -43,15 +44,17 @@ const streamA = (content, conv = convA) =>
     .stream(`/api/conversations/${conv}/messages/stream`).send({ content });
 
 const lastRequest = () => fake.requests[fake.requests.length - 1];
+const sseHead = (res) => { res.statusCode = 200; res.setHeader('Content-Type', 'text/event-stream'); };
 const answer = async (res, text) => {
-  res.write(`${JSON.stringify({ response: text, done: false })}\n`);
-  res.end(`${JSON.stringify({ response: '', done: true, done_reason: 'stop' })}\n`);
+  sseHead(res);
+  res.write(`data: ${JSON.stringify({ response: text })}\n\n`);
+  res.end('data: [DONE]\n\n');
 };
 
 beforeAll(async () => {
   await minioService.ensureBucketExists();
   await rabbitmqService.connect();
-  await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.EMBEDDING_DIMENSION);
+  await qdrantService.ensureCollection(env.QDRANT_COLLECTION, embeddingService.dimension, 'Cosine', { embeddingVersion: embeddingService.version });
   await h.truncateAll();
 
   orgA = await h.createOrgWithUsers('fail-org-a', ['admin']);
@@ -72,8 +75,8 @@ beforeAll(async () => {
   convA = ca.body.data.conversation.id;
   convB = cb.body.data.conversation.id;
 
-  fake = await h.startFakeOllama();
-  ollamaService.baseUrl = fake.url;
+  fake = await h.startFakeCloudflare();
+  llmService.client.baseUrl = fake.url;
 });
 
 beforeEach(async () => {
@@ -84,12 +87,13 @@ beforeEach(async () => {
 afterEach(() => {
   jest.restoreAllMocks();
   Object.assign(env, originalEnv);
-  ollamaService.baseUrl = fake.url;
+  fake.llmHandler = null;
+  llmService.client.baseUrl = fake.url;
   streamRegistry._reset();
 });
 
 afterAll(async () => {
-  ollamaService.baseUrl = originalBaseUrl;
+  llmService.client.baseUrl = originalBaseUrl;
   await fake.close();
   try { await rabbitmqService.close(); } catch (_) {}
   try { await pool.end(); } catch (_) {}
@@ -111,10 +115,11 @@ async function expectFailedStream(res, code) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 describe('1. Split network chunks end-to-end and event order', () => {
-  it('reassembles split/merged NDJSON into tokens and persists the exact streamed text', async () => {
-    fake.handler = async (req, res) => {
-      const parts = ['{"response":"Reimbursement ', 'code","done":false}\n{"response":" is", "done":false}\n',
-        'not json\n{"response":" ALPHA-SECRET-111.","done":false}\n{"response":"","done":tr', 'ue,"done_reason":"stop"}\n'];
+  it('reassembles split/merged SSE events into tokens and persists the exact streamed text', async () => {
+    fake.llmHandler = async (req, res) => {
+      sseHead(res);
+      const parts = ['data: {"response":"Reimbursement ', 'code"}\n\ndata: {"response":" is"}\n\n',
+        'data: not json\n\ndata: {"response":" ALPHA-SECRET-111."}\n\ndata: [DO', 'NE]\n\n'];
       for (const p of parts) { res.write(p); await h.sleep(15); }
       res.end();
     };
@@ -145,7 +150,7 @@ describe('1. Split network chunks end-to-end and event order', () => {
 
   it('sends heartbeat comments during slow generation', async () => {
     env.SSE_HEARTBEAT_INTERVAL_MS = 30;
-    fake.handler = async (req, res) => { await h.sleep(200); await answer(res, 'ok'); };
+    fake.llmHandler = async (req, res) => { await h.sleep(200); await answer(res, 'ok'); };
     const res = await streamA('What is the travel reimbursement code?');
     expect(res.body).toContain(': heartbeat\n\n');
     expect(h.parseSseEvents(res.body).pop().event).toBe('done');
@@ -156,18 +161,23 @@ describe('1. Split network chunks end-to-end and event order', () => {
 describe('2. Upstream failures produce one safe error event and persist nothing', () => {
   const SECRET_DETAIL = 'internal-test-detail';
 
-  it('Ollama HTTP error → LLM_STREAM_ERROR (raw error not forwarded)', async () => {
-    fake.handler = async (req, res) => { res.statusCode = 500; res.end(`{"error":"${SECRET_DETAIL}"}`); };
+  it('provider HTTP error → LLM_STREAM_ERROR (raw error not forwarded)', async () => {
+    fake.llmHandler = async (req, res) => {
+      res.statusCode = 500;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ success: false, errors: [{ code: 1000, message: SECRET_DETAIL }] }));
+    };
     const res = await streamA('What is the travel reimbursement code?');
     await expectFailedStream(res, 'LLM_STREAM_ERROR');
     expect(res.body).not.toContain(SECRET_DETAIL);
   });
 
-  it('Ollama error mid-stream → START, TOKEN*, ERROR (no DONE)', async () => {
-    fake.handler = async (req, res) => {
-      res.write('{"response":"Partial","done":false}\n');
+  it('provider error mid-stream → START, TOKEN*, ERROR (no DONE)', async () => {
+    fake.llmHandler = async (req, res) => {
+      sseHead(res);
+      res.write('data: {"response":"Partial"}\n\n');
       await h.sleep(20);
-      res.end(`{"error":"${SECRET_DETAIL}"}\n`);
+      res.end(`data: {"error":"${SECRET_DETAIL}"}\n\n`);
     };
     const res = await streamA('What is the travel reimbursement code?');
     const events = await expectFailedStream(res, 'LLM_STREAM_ERROR');
@@ -175,8 +185,8 @@ describe('2. Upstream failures produce one safe error event and persist nothing'
     expect(res.body).not.toContain(SECRET_DETAIL);
   });
 
-  it('Ollama unreachable → LLM_STREAM_ERROR without internal URL', async () => {
-    ollamaService.baseUrl = 'http://127.0.0.1:1';
+  it('provider unreachable → LLM_STREAM_ERROR without internal URL', async () => {
+    llmService.client.baseUrl = 'http://127.0.0.1:1';
     const res = await streamA('What is the travel reimbursement code?');
     await expectFailedStream(res, 'LLM_STREAM_ERROR');
     expect(res.body).not.toContain('127.0.0.1');
@@ -205,7 +215,7 @@ describe('2. Upstream failures produce one safe error event and persist nothing'
   });
 
   it('PostgreSQL failure while persisting citations → PERSISTENCE_ERROR, assistant message rolled back', async () => {
-    fake.handler = async (req, res) => answer(res, 'The code is ALPHA-SECRET-111.');
+    fake.llmHandler = async (req, res) => answer(res, 'The code is ALPHA-SECRET-111.');
     jest.spyOn(citationRepo, 'createCitations').mockRejectedValue(new Error(`insert failed ${SECRET_DETAIL}`));
     const res = await streamA('What is the travel reimbursement code?');
     const events = await expectFailedStream(res, 'PERSISTENCE_ERROR');
@@ -218,10 +228,10 @@ describe('2. Upstream failures produce one safe error event and persist nothing'
 
 // ─────────────────────────────────────────────────────────────────────────────
 describe('3. Cancellation, timeout, size limit and shutdown', () => {
-  it('client disconnect aborts the upstream Ollama request and persists nothing', async () => {
+  it('client disconnect aborts the upstream LLM request and persists nothing', async () => {
     const server = app.listen(0);
     const port = server.address().port;
-    fake.handler = async (req, res) => h.writeSlowTokens(res, { delayMs: 25, text: 'y' });
+    fake.llmHandler = async (req, res) => h.writeSseTokens(res, { delayMs: 25, text: 'y' });
     const requestsBefore = fake.requests.length;
 
     try {
@@ -272,9 +282,9 @@ describe('3. Cancellation, timeout, size limit and shutdown', () => {
     }
   });
 
-  it('timeout aborts Ollama, sends STREAM_TIMEOUT and persists nothing', async () => {
+  it('timeout aborts the upstream LLM request, sends STREAM_TIMEOUT and persists nothing', async () => {
     env.CHAT_STREAM_TIMEOUT_MS = 400;
-    fake.handler = async (req, res) => h.writeSlowTokens(res, { delayMs: 50 });
+    fake.llmHandler = async (req, res) => h.writeSseTokens(res, { delayMs: 50 });
     const res = await streamA('What is the travel reimbursement code?');
     const events = await expectFailedStream(res, 'STREAM_TIMEOUT');
     expect(await h.waitFor(() => lastRequest().aborted, 3000)).toBe(true);
@@ -291,7 +301,7 @@ describe('3. Cancellation, timeout, size limit and shutdown', () => {
 
   it('exceeding MAX_STREAMED_RESPONSE_CHARS stops generation without persisting a truncated answer', async () => {
     env.MAX_STREAMED_RESPONSE_CHARS = 20;
-    fake.handler = async (req, res) => h.writeSlowTokens(res, { delayMs: 10, text: 'abcd' });
+    fake.llmHandler = async (req, res) => h.writeSseTokens(res, { delayMs: 10, text: 'abcd' });
     const res = await streamA('What is the travel reimbursement code?');
     const events = await expectFailedStream(res, 'RESPONSE_TOO_LARGE');
     const streamed = events.filter(e => e.event === 'token').map(e => e.data.text).join('');
@@ -300,7 +310,7 @@ describe('3. Cancellation, timeout, size limit and shutdown', () => {
   });
 
   it('graceful shutdown aborts active streams and rejects new ones with 503', async () => {
-    fake.handler = async (req, res) => h.writeSlowTokens(res, { delayMs: 25 });
+    fake.llmHandler = async (req, res) => h.writeSseTokens(res, { delayMs: 25 });
     const pending = streamA('What is the travel reimbursement code?');
     const inflight = new Promise(r => pending.then(r));
     await h.waitFor(() => streamRegistry.activeCount() === 1 && fake.requests.length > 0 && !lastRequest().aborted, 20000);
@@ -322,13 +332,15 @@ describe('4. Concurrent streams stay isolated per request and per tenant', () =>
   it('interleaved Org A and Org B streams never cross tokens, citations or context', async () => {
     const searchSpy = jest.spyOn(qdrantService, 'searchPoints');
     // Fake model echoes whichever tenant secret is present in ITS prompt, char by char
-    fake.handler = async (req, res, body) => {
-      const secret = (body.prompt.match(/(ALPHA|BETA)-SECRET-\d+/) || ['NONE'])[0];
+    fake.llmHandler = async (req, res, body) => {
+      const prompt = body.messages.map(m => m.content).join('\n');
+      const secret = (prompt.match(/(ALPHA|BETA)-SECRET-\d+/) || ['NONE'])[0];
+      sseHead(res);
       for (const ch of secret) {
-        res.write(`${JSON.stringify({ response: ch, done: false })}\n`);
+        res.write(`data: ${JSON.stringify({ response: ch })}\n\n`);
         await h.sleep(15);
       }
-      res.end(`${JSON.stringify({ response: '', done: true, done_reason: 'stop' })}\n`);
+      res.end('data: [DONE]\n\n');
     };
 
     const [resA, resB, resA2] = await Promise.all([

@@ -28,7 +28,7 @@ describe("Authentication", () => {
     ).not.toBeInTheDocument();
     pending.reject(unauthorized());
     expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
+      await screen.findByRole("heading", { name: "Sign in to continue" }),
     ).toBeInTheDocument();
   });
 
@@ -36,7 +36,7 @@ describe("Authentication", () => {
     authApi.me.mockRejectedValue(unauthorized());
     renderApp("/chat");
     expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
+      await screen.findByRole("heading", { name: "Sign in to continue" }),
     ).toBeInTheDocument();
   });
 
@@ -79,7 +79,7 @@ describe("Authentication", () => {
       "Invalid email or password.",
     );
     expect(
-      screen.getByRole("heading", { name: "Sign in" }),
+      screen.getByRole("heading", { name: "Sign in to continue" }),
     ).toBeInTheDocument();
   });
 
@@ -140,7 +140,7 @@ describe("Authentication", () => {
     const user = userEvent.setup();
     await user.type(
       await screen.findByLabelText("Organization name"),
-      "NiXAtorp",
+      "Acme Corp",
     );
     expect(screen.getByLabelText("URL name")).toHaveValue("acme-corp");
     await user.click(
@@ -150,7 +150,7 @@ describe("Authentication", () => {
       await screen.findByRole("heading", { name: "Dashboard" }),
     ).toBeInTheDocument();
     expect(organizationApi.create).toHaveBeenCalledWith({
-      name: "NiXAtorp",
+      name: "Acme Corp",
       slug: "acme-corp",
     });
   });
@@ -167,7 +167,7 @@ describe("Authentication", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Sign out" }));
     expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
+      await screen.findByRole("heading", { name: "Sign in to continue" }),
     ).toBeInTheDocument();
     expect(authApi.logout).toHaveBeenCalled();
     expect(getActiveOrganizationId()).toBeNull();

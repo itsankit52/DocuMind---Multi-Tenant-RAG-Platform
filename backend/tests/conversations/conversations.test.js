@@ -32,7 +32,7 @@ const minioService = require('../../src/storage/minio.service');
 const rabbitmqService = require('../../src/queue/rabbitmq.service');
 const qdrantService = require('../../src/vector/qdrant.service');
 const embeddingService = require('../../src/embeddings/embedding.service');
-const ollamaService = require('../../src/llm/ollama.service');
+const llmService = require('../../src/llm/llm.service');
 const ragService = require('../../src/rag/rag.service');
 const retrievalService = require('../../src/rag/retrieval.service');
 const { withTenantTransaction } = require('../../src/db/transaction');
@@ -90,7 +90,7 @@ beforeAll(async () => {
   // 2. Initialise infrastructure
   await minioService.ensureBucketExists();
   await rabbitmqService.connect();
-  await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.EMBEDDING_DIMENSION);
+  await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.CLOUDFLARE_EMBEDDING_DIMENSION);
   processor = new DocumentProcessor('test-conv-worker');
 
   // 3. Clean all relevant tables
@@ -1208,15 +1208,15 @@ describe('O. Idempotency', () => {
 // P. LLM Failure Handling
 // =============================================================================
 describe('P. LLM Failure Handling', () => {
-  test('P1. Ollama failure does not persist a fake assistant message', async () => {
+  test('P1. LLM provider failure does not persist a fake assistant message', async () => {
     const convRes = await requestWithAuth(adminAToken, orgAId)
       .post('/api/conversations')
       .send({ title: 'LLM Failure Test' });
     const llmFailConvId = convRes.body.data.conversation.id;
 
-    // Mock Ollama to fail
-    const ollamaSpy = jest.spyOn(ollamaService, 'generateAnswer')
-      .mockRejectedValueOnce(new Error('Ollama service unavailable'));
+    // Mock the LLM provider to fail
+    const llmSpy = jest.spyOn(llmService, 'generateAnswer')
+      .mockRejectedValueOnce(new Error('Workers AI unavailable'));
 
     const res = await requestWithAuth(adminAToken, orgAId)
       .post(`/api/conversations/${llmFailConvId}/messages`)
@@ -1237,7 +1237,7 @@ describe('P. LLM Failure Handling', () => {
     expect(JSON.stringify(res.body)).not.toMatch(/documind_admin/i);
     expect(JSON.stringify(res.body)).not.toMatch(/DATABASE_URL/i);
 
-    ollamaSpy.mockRestore();
+    llmSpy.mockRestore();
   }, 60000);
 
   test('P2. User message IS persisted even when LLM fails', async () => {
@@ -1246,7 +1246,7 @@ describe('P. LLM Failure Handling', () => {
       .send({ title: 'LLM Fail User Msg Test' });
     const llmConvId2 = convRes.body.data.conversation.id;
 
-    const ollamaSpy = jest.spyOn(ollamaService, 'generateAnswer')
+    const llmSpy = jest.spyOn(llmService, 'generateAnswer')
       .mockRejectedValueOnce(new Error('LLM timeout'));
 
     await requestWithAuth(adminAToken, orgAId)
@@ -1262,7 +1262,7 @@ describe('P. LLM Failure Handling', () => {
     expect(userMsgs.length).toBe(1);
     expect(userMsgs[0].content).toBe('Trigger LLM failure.');
 
-    ollamaSpy.mockRestore();
+    llmSpy.mockRestore();
   }, 60000);
 });
 
@@ -1303,8 +1303,8 @@ describe('R. Rate Limiting', () => {
       .send({ title: 'Rate Limit Test' });
     const rlConvId = convRes.body.data.conversation.id;
 
-    // Mock Ollama so requests complete quickly without real LLM calls
-    const ollamaSpy = jest.spyOn(ollamaService, 'generateAnswer')
+    // Mock the LLM so requests complete quickly without provider calls
+    const llmSpy = jest.spyOn(llmService, 'generateAnswer')
       .mockResolvedValue('Mocked answer for rate limit test.');
     const embeddingSpy = jest.spyOn(embeddingService, 'embedText')
       .mockResolvedValue(new Array(768).fill(0.1));
@@ -1332,7 +1332,7 @@ describe('R. Rate Limiting', () => {
 
     expect(got429).toBe(true);
 
-    ollamaSpy.mockRestore();
+    llmSpy.mockRestore();
     embeddingSpy.mockRestore();
     qdrantSpy.mockRestore();
   }, 120000);

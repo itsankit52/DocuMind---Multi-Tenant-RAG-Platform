@@ -63,14 +63,26 @@ groups:
         annotations:
           summary: "RAG p95 latency above 30s ({{ $labels.mode }})"
 
-      - alert: DocuMindHighOllamaErrorRate
+      - alert: DocuMindHighLLMErrorRate
         expr: |
-          sum(rate(ollama_requests_total{status=~"error|timeout"}[5m]))
-            / sum(rate(ollama_requests_total[5m])) > 0.10
+          sum(rate(llm_requests_total{status=~"error|timeout"}[5m]))
+            / sum(rate(llm_requests_total[5m])) > 0.10
         for: 5m
         labels: { severity: critical }
         annotations:
-          summary: "More than 10% of Ollama generations fail or time out"
+          summary: "More than 10% of LLM generations (Cloudflare Workers AI) fail or time out"
+
+      - alert: DocuMindWorkersAIQuotaExhausted
+        expr: sum(increase(ai_provider_errors_total{kind="quota"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Cloudflare Workers AI daily neuron allocation exhausted (resets 00:00 UTC); chat and processing fail until then"
+
+      - alert: DocuMindWorkersAIAuthFailure
+        expr: sum(increase(ai_provider_errors_total{kind=~"auth|config|model_unavailable"}[10m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Cloudflare Workers AI rejects credentials or the configured model ({{ $value }} failures)"
 
       - alert: DocuMindHighQdrantErrorRate
         expr: |

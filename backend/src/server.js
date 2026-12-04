@@ -68,7 +68,7 @@ ${signal} signal received. Closing HTTP server and resources...`);
   }, env.SHUTDOWN_TIMEOUT_MS);
   forceExit.unref();
 
-  // Refuse new SSE streams and abort in-flight ones (Ollama requests are cancelled,
+  // Refuse new SSE streams and abort in-flight ones (upstream LLM requests are cancelled,
   // clients receive an SERVER_SHUTTING_DOWN error event) so server.close() can drain.
   const activeStreams = streamRegistry.activeCount();
   streamRegistry.beginShutdown();

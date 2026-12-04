@@ -44,7 +44,7 @@ function wrap(obj, name, { onStart, onSuccess, onError } = {}) {
 const isAbort = (err, args) =>
   (err && (err.name === 'AbortError' || err.code === 'ABORT_ERR')) ||
   Boolean(args && args[0] && args[0].signal && args[0].signal.aborted);
-const isTimeout = (err) => Boolean(err && (err.name === 'TimeoutError' || /timed? ?out/i.test(err.message || '')));
+const isTimeout = (err) => Boolean(err && (err.name === 'TimeoutError' || err.kind === 'timeout' || /timed? ?out/i.test(err.message || '')));
 
 // ── Qdrant: every call goes through _request(path, options) ─────────────────
 function qdrantOperation(path = '', method = 'GET') {
@@ -91,9 +91,10 @@ function instrumentEmbeddings(service) {
   });
   wrap(service, 'embedTexts', {
     onStart: (args) => Array.isArray(args[0]) && m.embeddingBatchSize.observe(args[0].length),
-    onSuccess: (_v, secs) => {
+    onSuccess: (vectors, secs) => {
       m.embeddingRequests.inc({ operation: 'batch', status: 'success' });
       m.embeddingDuration.observe({ operation: 'batch' }, secs);
+      if (Array.isArray(vectors) && vectors.length > 0) m.embeddingTexts.inc(vectors.length);
     },
     onError: (err, secs) => {
       m.embeddingRequests.inc({ operation: 'batch', status: 'error' });
@@ -105,22 +106,22 @@ function instrumentEmbeddings(service) {
   return service;
 }
 
-// ── Ollama LLM ──────────────────────────────────────────────────────────────
-function instrumentOllama(service) {
+// ── LLM ─────────────────────────────────────────────────────────────────────
+function instrumentLLM(service) {
   const record = (mode) => ({
-    onStart: () => mode === 'stream' && m.ollamaStreamsActive.inc(),
+    onStart: () => mode === 'stream' && m.llmStreamsActive.inc(),
     onSuccess: (_v, secs) => {
-      if (mode === 'stream') m.ollamaStreamsActive.dec();
-      m.ollamaRequests.inc({ mode, status: 'success' });
-      m.ollamaDuration.observe({ mode }, secs);
+      if (mode === 'stream') m.llmStreamsActive.dec();
+      m.llmRequests.inc({ mode, status: 'success' });
+      m.llmDuration.observe({ mode }, secs);
     },
     onError: (err, secs, args) => {
-      if (mode === 'stream') m.ollamaStreamsActive.dec();
+      if (mode === 'stream') m.llmStreamsActive.dec();
       const status = isAbort(err, args) ? 'aborted' : isTimeout(err) ? 'timeout' : 'error';
-      m.ollamaRequests.inc({ mode, status });
-      m.ollamaDuration.observe({ mode }, secs);
+      m.llmRequests.inc({ mode, status });
+      m.llmDuration.observe({ mode }, secs);
       if (status !== 'aborted') {
-        logger.warn('Ollama generation failed', { mode, status, durationMs: Math.round(secs * 1000), error: err });
+        logger.warn('LLM generation failed', { mode, status, durationMs: Math.round(secs * 1000), error: err });
       }
     },
   });
@@ -203,7 +204,7 @@ module.exports = {
   qdrantOperation,
   instrumentQdrant,
   instrumentEmbeddings,
-  instrumentOllama,
+  instrumentLLM,
   instrumentRetrieval,
   instrumentContext,
   instrumentRag,

@@ -14,6 +14,7 @@ const DocumentProcessor = require('../../src/workers/processor');
 const documentService = require('../../src/documents/document.service');
 const jobRepo = require('../../src/repositories/job.repository');
 const chunkRepo = require('../../src/repositories/chunk.repository');
+const { CloudflareAIError } = require('../../src/ai/cloudflare-client');
 const { createTestPdf, createEmptyPdf } = require('../fixtures/document.fixtures');
 
 describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => {
@@ -45,7 +46,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
 
     await minioService.ensureBucketExists();
     await rabbitmqService.connect();
-    await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.EMBEDDING_DIMENSION);
+    await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.CLOUDFLARE_EMBEDDING_DIMENSION);
 
     processor = new DocumentProcessor('test-step7-worker');
 
@@ -92,9 +93,9 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
   });
 
   // =========================================================================
-  // 1. Ollama Embedding Service Unit Tests
+  // 1. Embedding Service (Cloudflare Workers AI) Unit Tests
   // =========================================================================
-  describe('1. Ollama Embedding Service Unit Tests', () => {
+  describe('1. Embedding Service (Cloudflare Workers AI) Unit Tests', () => {
     test('embedText generates valid 768-dimensional embedding for valid text', async () => {
       const embedding = await embeddingService.embedText('DocuMind vector semantic retrieval test');
       expect(Array.isArray(embedding)).toBe(true);
@@ -117,7 +118,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
       await expect(embeddingService.embedText(hugeText)).rejects.toThrow(/exceeds maximum allowed size/i);
     });
 
-    test('validateEmbedding catches malformed Ollama responses and wrong dimensions', () => {
+    test('validateEmbedding catches malformed provider responses and wrong dimensions', () => {
       expect(() => embeddingService.validateEmbedding(null)).toThrow(/expected array/i);
       expect(() => embeddingService.validateEmbedding([])).toThrow(/empty embedding/i);
       expect(() => embeddingService.validateEmbedding([1, 2, 3])).toThrow(/dimension mismatch/i);
@@ -128,7 +129,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
       const texts = [
         'First chunk text regarding PostgreSQL RLS',
         'Second chunk text regarding Qdrant vector storage',
-        'Third chunk text regarding Ollama nomic-embed-text',
+        'Third chunk text regarding Cloudflare Workers AI embeddings',
       ];
       const embeddings = await embeddingService.embedTexts(texts, { concurrency: 2 });
       expect(embeddings.length).toBe(3);
@@ -137,10 +138,10 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
       expect(embeddings[2].length).toBe(768);
     });
 
-    test('healthCheck returns healthy status when Ollama is running', async () => {
+    test('healthCheck reports the embedding model as available (metadata only)', async () => {
       const health = await embeddingService.healthCheck();
       expect(health.status).toBe('healthy');
-      expect(health.modelLoaded).toBe(true);
+      expect(health.models[embeddingService.model]).toBe(true);
     });
   });
 
@@ -283,7 +284,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
   // =========================================================================
   // 3. End-to-End Worker Document Embedding & Indexing Pipeline
   // =========================================================================
-  describe('3. End-to-End Worker Pipeline: Chunks -> Ollama -> Qdrant', () => {
+  describe('3. End-to-End Worker Pipeline: Chunks -> Cloudflare embeddings -> Qdrant', () => {
     let uploadedDoc;
 
     beforeAll(async () => {
@@ -332,6 +333,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
       for (const chunk of chunksRes.rows) {
         expect(chunk.embedded_at).not.toBeNull();
         expect(chunk.organization_id).toBe(orgAId);
+        expect(chunk.embedding_version).toBe(embeddingService.version);
       }
 
       // Verify Vector Integrity in Qdrant directly
@@ -344,6 +346,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
         expect(point.payload.chunk_id).toBe(chunk.id);
         expect(point.payload.chunk_index).toBe(chunk.chunk_index);
         expect(point.payload.content_hash).toBe(crypto.createHash('sha256').update(chunk.content).digest('hex'));
+        expect(point.payload.embedding_version).toBe(embeddingService.version);
       }
     });
 
@@ -478,9 +481,9 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
         .attach('file', samplePdf, 'retry-embed-doc.pdf');
       const doc = res.body.data.document;
 
-      // Mock transient Ollama failure
+      // Mock transient embedding provider failure
       const embedSpy = jest.spyOn(embeddingService, 'embedTexts').mockRejectedValueOnce(
-        new Error('Ollama temporary network timeout')
+        new Error('Workers AI temporary network timeout')
       );
 
       let retryDelay = null;
@@ -563,6 +566,150 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
       expect(auditRow.rows[0].actor_id).toBeNull();
 
       dlqSpy.mockRestore();
+    });
+
+    test('Permanent provider error (daily allocation exhausted) fails fast to the DLQ without retry', async () => {
+      const res = await requestWithAuth(adminAToken, orgAId)
+        .post('/api/documents')
+        .attach('file', samplePdf, 'quota-doc.pdf');
+      const doc = res.body.data.document;
+
+      const embedSpy = jest.spyOn(embeddingService, 'embedTexts').mockRejectedValueOnce(
+        new CloudflareAIError('Cloudflare Workers AI error (429/3036) [quota]: daily free allocation used', { kind: 'quota', status: 429, code: 3036 }),
+      );
+      const dlqSpy = jest.spyOn(rabbitmqService, 'publishDeadLetter');
+      let retried = false;
+      let acked = false;
+
+      await processor.processJob(
+        { event: 'document.process', jobId: doc.job.id, documentId: doc.id, organizationId: orgAId },
+        { ack: () => { acked = true; }, nack: () => {}, retry: () => { retried = true; } },
+      );
+
+      expect(retried).toBe(false);
+      expect(acked).toBe(true);
+      expect(dlqSpy).toHaveBeenCalled(); // never silently dropped
+      const jobRow = await pool.query('SELECT status, attempts FROM document_processing_jobs WHERE id = $1', [doc.job.id]);
+      expect(jobRow.rows[0]).toMatchObject({ status: 'failed', attempts: 1 });
+      const docRow = await pool.query('SELECT status FROM documents WHERE id = $1', [doc.id]);
+      expect(docRow.rows[0].status).toBe('failed');
+
+      embedSpy.mockRestore();
+      dlqSpy.mockRestore();
+    });
+  });
+
+  // =========================================================================
+  // 6. Embedding migration safety (versioned collections, no mixing, legacy cleanup)
+  // =========================================================================
+  describe('6. Embedding migration safety', () => {
+    const MIX_COLLECTION = 'test_mixed_model_collection';
+    const SMALL_COLLECTION = 'test_small_dimension_collection';
+    const LEGACY_COLLECTION = 'test_legacy_documind_chunks';
+    const dropCollection = (name) => qdrantService._request(`/collections/${name}`, { method: 'DELETE' }).catch(() => {});
+    const unit = (i) => { const v = new Array(768).fill(0); v[i] = 1; return v; };
+
+    beforeAll(async () => {
+      for (const c of [MIX_COLLECTION, SMALL_COLLECTION, LEGACY_COLLECTION]) await dropCollection(c);
+    });
+    afterAll(async () => {
+      // Only collections created by this suite are removed
+      for (const c of [MIX_COLLECTION, SMALL_COLLECTION, LEGACY_COLLECTION]) await dropCollection(c);
+    });
+
+    test('ensureCollection refuses a collection holding vectors from another embedding model', async () => {
+      await qdrantService.ensureCollection(MIX_COLLECTION, 768); // legacy-style: no version
+      await qdrantService.upsertPoints(MIX_COLLECTION, [{
+        id: crypto.randomUUID(),
+        vector: unit(1),
+        payload: { organization_id: orgAId, document_id: crypto.randomUUID(), chunk_id: crypto.randomUUID() }, // no embedding_version
+      }]);
+      await expect(
+        qdrantService.ensureCollection(MIX_COLLECTION, 768, 'Cosine', { embeddingVersion: embeddingService.version }),
+      ).rejects.toMatchObject({ name: 'IncompatibleCollectionError', permanent: true });
+    });
+
+    test('ensureCollection refuses a collection whose vector size differs from the model dimension', async () => {
+      await qdrantService.ensureCollection(SMALL_COLLECTION, 384);
+      await expect(
+        qdrantService.ensureCollection(SMALL_COLLECTION, 768, 'Cosine', { embeddingVersion: embeddingService.version }),
+      ).rejects.toThrow(/vector size 384/);
+    });
+
+    test('the embedding_version filter excludes vectors from another model even when they match better', async () => {
+      const versionedCollection = `${MIX_COLLECTION}_filter`;
+      await dropCollection(versionedCollection);
+      try {
+        await qdrantService.ensureCollection(versionedCollection, 768, 'Cosine', { embeddingVersion: embeddingService.version });
+        const ours = crypto.randomUUID();
+        const foreign = crypto.randomUUID();
+        await qdrantService.upsertPoints(versionedCollection, [
+          { id: ours, vector: unit(2), payload: { organization_id: orgAId, document_id: crypto.randomUUID(), chunk_id: ours, embedding_version: embeddingService.version } },
+          { id: foreign, vector: unit(3), payload: { organization_id: orgAId, document_id: crypto.randomUUID(), chunk_id: foreign, embedding_version: 'legacy-model-v0' } },
+        ]);
+        const hits = await qdrantService.searchPoints(versionedCollection, {
+          vector: unit(3), // identical to the foreign vector
+          organizationId: orgAId,
+          limit: 10,
+          filter: { must: [{ key: 'embedding_version', match: { value: embeddingService.version } }] },
+        });
+        expect(hits.map(h => h.id)).toEqual([ours]);
+      } finally {
+        await dropCollection(versionedCollection);
+      }
+    });
+
+    test('retrieval always filters by the current embedding version and treats a missing collection as no results', async () => {
+      const searchSpy = jest.spyOn(qdrantService, 'searchPoints');
+      const retrievalService = require('../../src/rag/retrieval.service');
+      await retrievalService.retrieveContext({ organizationId: orgBId, question: 'vector database architecture' });
+      expect(searchSpy.mock.calls[0][1].filter).toEqual({
+        must: [{ key: 'embedding_version', match: { value: embeddingService.version } }],
+      });
+      searchSpy.mockRestore();
+
+      const original = env.QDRANT_COLLECTION;
+      env.QDRANT_COLLECTION = 'test_collection_that_does_not_exist';
+      try {
+        await expect(retrievalService.retrieveContext({ organizationId: orgBId, question: 'anything at all' })).resolves.toEqual([]);
+      } finally {
+        env.QDRANT_COLLECTION = original;
+      }
+    });
+
+    test('document deletion also removes the document vectors from the retained legacy collection', async () => {
+      const res = await requestWithAuth(adminBToken, orgBId).post('/api/documents').attach('file', samplePdf, 'legacy-delete.pdf');
+      const doc = res.body.data.document;
+      const otherDocId = crypto.randomUUID();
+      await qdrantService.ensureCollection(LEGACY_COLLECTION, 768);
+      const legacyPoint = crypto.randomUUID();
+      const keptPoint = crypto.randomUUID();
+      await qdrantService.upsertPoints(LEGACY_COLLECTION, [
+        { id: legacyPoint, vector: unit(4), payload: { organization_id: orgBId, document_id: doc.id, chunk_id: legacyPoint } },
+        { id: keptPoint, vector: unit(5), payload: { organization_id: orgBId, document_id: otherDocId, chunk_id: keptPoint } },
+      ]);
+
+      const original = env.QDRANT_LEGACY_COLLECTION;
+      env.QDRANT_LEGACY_COLLECTION = LEGACY_COLLECTION;
+      try {
+        await documentService.deleteDocument({ orgId: orgBId, documentId: doc.id, userId: adminBId });
+      } finally {
+        env.QDRANT_LEGACY_COLLECTION = original;
+      }
+      expect(await qdrantService.getPoint(LEGACY_COLLECTION, legacyPoint)).toBeNull();
+      expect(await qdrantService.getPoint(LEGACY_COLLECTION, keptPoint)).not.toBeNull(); // other documents untouched
+    });
+
+    test('a configured but missing legacy collection does not break document deletion', async () => {
+      const res = await requestWithAuth(adminBToken, orgBId).post('/api/documents').attach('file', samplePdf, 'legacy-missing.pdf');
+      const doc = res.body.data.document;
+      const original = env.QDRANT_LEGACY_COLLECTION;
+      env.QDRANT_LEGACY_COLLECTION = 'test_legacy_collection_that_does_not_exist';
+      try {
+        await expect(documentService.deleteDocument({ orgId: orgBId, documentId: doc.id, userId: adminBId })).resolves.toBeTruthy();
+      } finally {
+        env.QDRANT_LEGACY_COLLECTION = original;
+      }
     });
   });
 });

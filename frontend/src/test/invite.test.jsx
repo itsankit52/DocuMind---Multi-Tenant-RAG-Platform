@@ -367,7 +367,7 @@ describe('lazy-loaded routes', () => {
   it('protected routes still redirect signed-out users before any lazy page loads', async () => {
     authApi.me.mockRejectedValue(unauthorized());
     renderApp('/settings/members');
-    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Sign in to continue' })).toBeInTheDocument();
     expect(invitationApi.list).not.toHaveBeenCalled();
   });
 

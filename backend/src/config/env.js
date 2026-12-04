@@ -5,6 +5,14 @@ const zod = require('zod');
 const { parseAppBaseUrl } = require('./app-base-url');
 const { checkGoogleOAuthConfig } = require('./google-oauth-config');
 
+// Same pattern as src/ai/cloudflare-client.js (kept here so env.js has no app imports)
+const MODEL_ID_RE = /^@(cf|hf)\/[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
+
+/** Integer env var with bounds. */
+const intVar = (def, min, max) => zod.string().prefault(def)
+  .transform(Number)
+  .pipe(zod.number().int().min(min).max(max));
+
 const envSchema = zod.object({
   PORT: zod.string().transform(Number).prefault('3000'),
   NODE_ENV: zod.enum(['development', 'production', 'test']).default('development'),
@@ -60,13 +68,31 @@ const envSchema = zod.object({
   MAX_CHUNKS_PER_DOCUMENT: zod.string().transform(Number).prefault('5000'),
   // Qdrant Vector Store
   QDRANT_URL: zod.string().default('http://localhost:6333'),
-  QDRANT_COLLECTION: zod.string().default('documind_chunks'),
+  // Versioned per embedding model: never point this at a collection holding another model's
+  // vectors (the worker refuses to mix, retrieval filters on embedding_version).
+  QDRANT_COLLECTION: zod.string().regex(/^[A-Za-z0-9_-]+$/).default('documind_chunks_cf_bge_base_v1'),
+  // Optional pre-migration collection (e.g. documind_chunks). Never written or searched; document
+  // deletion also removes that document's vectors from it. Leave empty once it is retired.
+  QDRANT_LEGACY_COLLECTION: zod.string().regex(/^[A-Za-z0-9_-]*$/).default(''),
   QDRANT_API_KEY: zod.string().optional().default(''),
-  // Ollama Embeddings & LLM
-  OLLAMA_BASE_URL: zod.string().default('http://localhost:11434'),
-  OLLAMA_EMBEDDING_MODEL: zod.string().default('nomic-embed-text'),
-  OLLAMA_LLM_MODEL: zod.string().default('llama3.2:1b'),
-  EMBEDDING_DIMENSION: zod.string().transform(Number).prefault('768'),
+  // Cloudflare Workers AI — embeddings + LLM (server-side only; never VITE_*)
+  CLOUDFLARE_ACCOUNT_ID: zod.string().trim().regex(/^([0-9a-f]{32})?$/i, 'CLOUDFLARE_ACCOUNT_ID must be a 32-character hex account ID').default(''),
+  CLOUDFLARE_API_TOKEN: zod.string().trim().default(''),
+  CLOUDFLARE_API_BASE_URL: zod.string().url().default('https://api.cloudflare.com/client/v4'),
+  CLOUDFLARE_LLM_MODEL: zod.string().regex(MODEL_ID_RE, 'Invalid Workers AI model id').default('@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
+  CLOUDFLARE_LLM_MAX_TOKENS: intVar('256', 1, 8192),
+  CLOUDFLARE_EMBEDDING_MODEL: zod.string().regex(MODEL_ID_RE, 'Invalid Workers AI model id').default('@cf/baai/bge-base-en-v1.5'),
+  CLOUDFLARE_EMBEDDING_DIMENSION: intVar('768', 1, 8192),
+  CLOUDFLARE_EMBEDDING_POOLING: zod.enum(['cls', 'mean']).default('cls'),
+  CLOUDFLARE_EMBEDDING_BATCH_SIZE: intVar('50', 1, 100),
+  // bge-base-en-v1.5 accepts 512 tokens; 2000 characters stays below that for normal prose
+  CLOUDFLARE_EMBEDDING_MAX_CHARS: intVar('2000', 1, 100000),
+  CLOUDFLARE_TIMEOUT_MS: intVar('60000', 1000, 600000),
+  CLOUDFLARE_STREAM_IDLE_TIMEOUT_MS: intVar('30000', 1000, 600000),
+  CLOUDFLARE_MAX_RETRIES: intVar('3', 0, 5),
+  CLOUDFLARE_RETRY_BASE_DELAY_MS: intVar('500', 0, 60000),
+  CLOUDFLARE_RETRY_MAX_DELAY_MS: intVar('8000', 0, 120000),
+  CLOUDFLARE_HEALTH_CACHE_TTL_MS: intVar('60000', 0, 3600000),
   // RAG Retrieval & Prompt Limits
   RAG_TOP_K: zod.string().transform(Number).prefault('5'),
   RAG_SCORE_THRESHOLD: zod.string().transform(Number).prefault('0.0'),
@@ -93,7 +119,6 @@ const envSchema = zod.object({
   LOG_FORMAT: zod.enum(['json', 'pretty']).default('json'),
   WORKER_METRICS_PORT: zod.string().transform(Number).prefault('9464'),
   HEALTH_CHECK_TIMEOUT_MS: zod.string().transform(Number).prefault('2000'),
-  OLLAMA_TIMEOUT_MS: zod.string().transform(Number).prefault('120000'),
   QDRANT_TIMEOUT_MS: zod.string().transform(Number).prefault('30000'),
   JOB_LOCK_TIMEOUT_MINUTES: zod.string().transform(Number).prefault('30'),
   OUTBOX_RELAY_INTERVAL_MS: zod.string().transform(Number).prefault('15000'),
@@ -114,6 +139,12 @@ const envSchema = zod.object({
 }).refine(data => data.CHUNK_OVERLAP < data.CHUNK_SIZE, {
   message: 'CHUNK_OVERLAP must be strictly less than CHUNK_SIZE',
   path: ['CHUNK_OVERLAP'],
+}).refine(data => data.CHUNK_SIZE <= data.CLOUDFLARE_EMBEDDING_MAX_CHARS, {
+  message: 'CHUNK_SIZE must not exceed CLOUDFLARE_EMBEDDING_MAX_CHARS (embedding model input limit)',
+  path: ['CHUNK_SIZE'],
+}).refine(data => data.QDRANT_LEGACY_COLLECTION !== data.QDRANT_COLLECTION, {
+  message: 'QDRANT_LEGACY_COLLECTION must differ from QDRANT_COLLECTION',
+  path: ['QDRANT_LEGACY_COLLECTION'],
 });
 
 // Secrets that must never reach production with their built-in development defaults.
@@ -140,6 +171,15 @@ const productionSchema = envSchema.superRefine((data, ctx) => {
     if (data[key] === devValue) {
       ctx.addIssue({ code: 'custom', path: [key], message: `${key} must be set explicitly in production` });
     }
+  }
+  if (!data.CLOUDFLARE_ACCOUNT_ID) {
+    ctx.addIssue({ code: 'custom', path: ['CLOUDFLARE_ACCOUNT_ID'], message: 'CLOUDFLARE_ACCOUNT_ID is required in production (Workers AI)' });
+  }
+  if (!data.CLOUDFLARE_API_TOKEN) {
+    ctx.addIssue({ code: 'custom', path: ['CLOUDFLARE_API_TOKEN'], message: 'CLOUDFLARE_API_TOKEN is required in production (Workers AI)' });
+  }
+  if (!data.CLOUDFLARE_API_BASE_URL.startsWith('https://')) {
+    ctx.addIssue({ code: 'custom', path: ['CLOUDFLARE_API_BASE_URL'], message: 'CLOUDFLARE_API_BASE_URL must use https in production' });
   }
   if (/\/\/guest:guest@/.test(data.RABBITMQ_URL)) {
     ctx.addIssue({ code: 'custom', path: ['RABBITMQ_URL'], message: 'Default RabbitMQ guest credentials are not allowed in production' });

@@ -285,7 +285,7 @@ describe('Worker killed during embedding (real worker process)', () => {
     await rabbitmqService.channel.purgeQueue(env.RABBITMQ_QUEUE);
     await rabbitmqService.channel.purgeQueue(env.RABBITMQ_RETRY_QUEUE);
 
-    // An "Ollama" that accepts connections and never answers: the worker hangs in embedding
+    // A Workers AI endpoint that accepts connections and never answers: the worker hangs in embedding
     blackhole = net.createServer((s) => {
       s.on('error', () => {}); // the killed worker resets the connection
       sockets.push(s);
@@ -296,7 +296,7 @@ describe('Worker killed during embedding (real worker process)', () => {
       cwd: BACKEND_DIR,
       env: {
         ...process.env,
-        OLLAMA_BASE_URL: `http://127.0.0.1:${blackhole.address().port}`,
+        CLOUDFLARE_API_BASE_URL: `http://127.0.0.1:${blackhole.address().port}/client/v4`,
         WORKER_METRICS_PORT: '0',
         JOB_RECOVERY_INTERVAL_MS: '3600000',
         OUTBOX_RELAY_INTERVAL_MS: '3600000',

@@ -1,7 +1,7 @@
 /**
  * Redis cache for question embeddings (RAG stage 1).
  *
- * Repeated questions skip the Ollama embedding call. Only the question's vector is cached —
+ * Repeated questions skip the embedding provider call. Only the question's vector is cached —
  * never chunks, documents or answers — so retrieval still runs live against Qdrant (organization
  * filter) and PostgreSQL (RLS): new, reprocessed or deleted documents are reflected immediately.
  *

@@ -37,7 +37,7 @@ describe('GET /metrics', () => {
     for (const name of [
       'http_requests_total', 'http_request_duration_seconds', 'rag_queries_total', 'rag_duration_seconds',
       'rag_retrieval_duration_seconds', 'embedding_requests_total', 'embedding_duration_seconds',
-      'qdrant_requests_total', 'ollama_requests_total', 'sse_streams_total', 'sse_streams_active',
+      'qdrant_requests_total', 'llm_requests_total', 'ai_provider_errors_total', 'sse_streams_total', 'sse_streams_active',
       'document_processing_jobs_total', 'document_processing_stage_duration_seconds', 'queue_depth',
       'db_query_duration_seconds', 'db_pool_connections', 'redis_errors_total', 'auth_login_attempts_total',
       'dependency_up',

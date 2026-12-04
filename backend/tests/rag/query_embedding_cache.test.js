@@ -5,7 +5,7 @@
  *  - another organization (or another model) never reuses the entry
  *  - retrieval itself always runs live (Qdrant search with the organization filter)
  *  - Redis failures fall back to computing the embedding; TTL 0 disables the cache
- * Redis test database only; Qdrant and Ollama are stubbed.
+ * Redis test database only; Qdrant and the embedding provider are stubbed.
  */
 
 const env = require('../../src/config/env');
@@ -86,7 +86,7 @@ test('another organization asking the same question does not reuse the entry', a
 });
 
 test('a different embedding model gets a different key', () => {
-  expect(cache.cacheKey(ORG_A, 'nomic-embed-text', QUESTION)).not.toBe(cache.cacheKey(ORG_A, 'other-model', QUESTION));
+  expect(cache.cacheKey(ORG_A, '@cf/baai/bge-base-en-v1.5#cls', QUESTION)).not.toBe(cache.cacheKey(ORG_A, 'other-model', QUESTION));
   expect(cache.cacheKey(ORG_A, 'm', QUESTION)).toBe(cache.cacheKey(ORG_A.toUpperCase(), 'm', QUESTION));
 });
 
@@ -104,7 +104,7 @@ test('values are packed float32: exact for float32 vectors and much smaller than
 });
 
 test('a corrupt cache entry is ignored and recomputed', async () => {
-  await redis.set(cache.cacheKey(ORG_A, embeddingService.model, QUESTION), 'abc', { EX: 60 });
+  await redis.set(cache.cacheKey(ORG_A, embeddingService.version, QUESTION), 'abc', { EX: 60 });
   await ask(ORG_A);
   expect(embedSpy).toHaveBeenCalledTimes(1);
 });
@@ -126,7 +126,7 @@ test('TTL 0 disables the cache entirely', async () => {
 });
 
 test('embedding errors are not cached and still surface as 503', async () => {
-  embedSpy.mockRejectedValueOnce(new Error('ollama down'));
+  embedSpy.mockRejectedValueOnce(new Error('embedding provider down'));
   await expect(ask(ORG_A)).rejects.toMatchObject({ statusCode: 503 });
   await flush();
   expect(await redis.keys(`${cache.PREFIX}:*`)).toHaveLength(0);

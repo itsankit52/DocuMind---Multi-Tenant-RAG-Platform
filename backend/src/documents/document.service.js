@@ -358,10 +358,15 @@ class DocumentService {
     } catch (minioErr) {
       console.warn(`[MinIO] Warning: object cleanup failed for doc ${documentId}:`, minioErr.message);
     }
-    try {
-      await qdrantService.deleteByDocument({ organizationId: orgId, documentId });
-    } catch (qdrantErr) {
-      console.warn(`[Qdrant] Warning: vector cleanup failed for doc ${documentId}:`, qdrantErr.message);
+    // Current versioned collection, plus the pre-migration collection while it is retained
+    // (QDRANT_LEGACY_COLLECTION), so a deleted document leaves no vectors in either.
+    const vectorCollections = [env.QDRANT_COLLECTION, env.QDRANT_LEGACY_COLLECTION].filter(Boolean);
+    for (const collectionName of vectorCollections) {
+      try {
+        await qdrantService.deleteByDocument({ organizationId: orgId, documentId, collectionName, ignoreMissingCollection: true });
+      } catch (qdrantErr) {
+        console.warn(`[Qdrant] Warning: vector cleanup failed for doc ${documentId} in '${collectionName}':`, qdrantErr.message);
+      }
     }
 
     return deletedDoc;

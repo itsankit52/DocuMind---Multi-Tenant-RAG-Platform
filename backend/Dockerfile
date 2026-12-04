@@ -22,6 +22,7 @@ COPY --from=deps --chown=node:node /app/node_modules ./node_modules
 COPY --chown=node:node package.json migrate.js ./
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node src ./src
+COPY --chown=node:node scripts ./scripts
 # No .env is copied (see .dockerignore): all configuration and secrets come from the runtime environment.
 USER node
 ENTRYPOINT ["/sbin/tini", "--"]

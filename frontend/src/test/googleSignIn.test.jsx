@@ -33,7 +33,7 @@ function renderWithLocation(route) {
 }
 
 describe('Continue with Google button', () => {
-  it.each([['/login', 'Sign in'], ['/register', 'Create your account']])('is shown on %s with the Google logo and an "or" divider', async (route, title) => {
+  it.each([['/login', 'Sign in to continue'], ['/register', 'Create your account']])('is shown on %s with the Google logo and an "or" divider', async (route, title) => {
     signedOut();
     renderApp(route);
     expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument();

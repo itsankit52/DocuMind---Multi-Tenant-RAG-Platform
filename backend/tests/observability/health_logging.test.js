@@ -71,16 +71,16 @@ describe('Health endpoints', () => {
   test('a hanging dependency check times out instead of hanging the probe', async () => {
     const hang = { required: true, run: () => new Promise(() => {}) };
     const started = Date.now();
-    const res = await healthApp({ ollama: hang }, 100).get('/health/ready');
+    const res = await healthApp({ cloudflare_ai: hang }, 100).get('/health/ready');
     expect(res.status).toBe(503);
-    expect(res.body.checks.ollama.status).toBe('down');
+    expect(res.body.checks.cloudflare_ai.status).toBe('down');
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
   test('the real /health/ready answers with all six dependencies', async () => {
     const res = await request.get('/health/ready');
     expect([200, 503]).toContain(res.status);
-    expect(Object.keys(res.body.checks).sort()).toEqual(['minio', 'ollama', 'postgres', 'qdrant', 'rabbitmq', 'redis']);
+    expect(Object.keys(res.body.checks).sort()).toEqual(['cloudflare_ai', 'minio', 'postgres', 'qdrant', 'rabbitmq', 'redis']);
     await require('../../src/queue/rabbitmq.service').close();
   });
 });

@@ -1293,7 +1293,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(ollama_request_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(llm_request_duration_seconds_bucket[$__rate_interval])))",
           "legendFormat": "LLM {{mode}}",
           "refId": "C"
         }
@@ -1522,7 +1522,7 @@
     },
     {
       "type": "row",
-      "title": "Qdrant & Ollama",
+      "title": "Qdrant & LLM (Cloudflare Workers AI)",
       "id": 30,
       "collapsed": false,
       "gridPos": {
@@ -1633,7 +1633,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Ollama requests",
+      "title": "LLM requests",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -1667,7 +1667,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (mode, status) (rate(ollama_requests_total[$__rate_interval]))",
+          "expr": "sum by (mode, status) (rate(llm_requests_total[$__rate_interval]))",
           "legendFormat": "{{mode}} {{status}}",
           "refId": "A"
         }
@@ -1682,7 +1682,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Ollama latency p95 & active streams",
+      "title": "LLM latency p95 & active streams",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -1716,7 +1716,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(ollama_request_duration_seconds_bucket[$__rate_interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le, mode) (rate(llm_request_duration_seconds_bucket[$__rate_interval])))",
           "legendFormat": "p95 {{mode}} (s)",
           "refId": "A"
         },
@@ -1725,7 +1725,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(ollama_streams_active)",
+          "expr": "sum(llm_streams_active)",
           "legendFormat": "active streams",
           "refId": "B"
         }

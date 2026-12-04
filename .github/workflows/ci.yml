@@ -1,0 +1,130 @@
+# DocuMind CI — production readiness.
+# push / pull_request: frontend tests + build, backend tests (real Postgres/Redis/RabbitMQ/MinIO/
+# Qdrant from backend/docker-compose.yml; Cloudflare Workers AI is replaced by the in-process fake
+# started in tests/global-setup.js — no AI credentials or quota needed), production Docker builds
+# + Nginx config check.
+# Manual "release" publishes images to GHCR only (no cloud deployment; see docs/DEPLOYMENT.md).
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_images:
+        description: Push images to GHCR (ghcr.io/<owner>/documind-*)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+        env: { VITE_API_BASE_URL: /api }
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NODE_ENV: test
+      # Tests TRUNCATE tables; tests/guard-test-db.js refuses any database not named *_test
+      DATABASE_URL: postgresql://documind_admin:documind_password@localhost:5433/documind_test
+      REDIS_URL: redis://localhost:6379
+      JWT_ACCESS_SECRET: ci_only_access_secret_not_for_production_000
+      JWT_REFRESH_SECRET: ci_only_refresh_secret_not_for_production_00
+      COOKIE_SECRET: ci_only_cookie_secret_not_for_production_000
+      MINIO_ENDPOINT: localhost
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadminpassword
+      RABBITMQ_URL: amqp://guest:guest@localhost:5672
+      QDRANT_URL: http://localhost:6333
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm, cache-dependency-path: backend/package-lock.json }
+      - name: Start dependencies (development compose, throwaway CI volumes)
+        run: docker compose -f backend/docker-compose.yml up -d --wait postgres redis minio rabbitmq qdrant
+      - run: npm ci
+        working-directory: backend
+      - name: Create test database
+        run: docker exec documind-postgres createdb -U documind_admin documind_test
+      - name: Migrate
+        run: node migrate.js
+        working-directory: backend
+      - name: Test
+        run: npm test
+        working-directory: backend
+      - if: failure()
+        run: docker compose -f backend/docker-compose.yml logs --tail 200
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: [frontend, backend]
+    permissions: { contents: read, packages: write }
+    env:
+      # Build-time only placeholders so `docker compose config` can resolve required variables.
+      # No secret is baked into any image (runtime env only).
+      PUBLIC_ORIGIN: https://ci.invalid
+      POSTGRES_PASSWORD: ci
+      DB_RUNTIME_PASSWORD: ci
+      DB_API_PASSWORD: ci
+      DB_WORKER_PASSWORD: ci
+      JWT_ACCESS_SECRET: ci
+      JWT_REFRESH_SECRET: ci
+      COOKIE_SECRET: ci
+      REDIS_PASSWORD: ci
+      RABBITMQ_USER: ci
+      RABBITMQ_PASSWORD: ci
+      MINIO_ROOT_USER: ci
+      MINIO_ROOT_PASSWORD: ci
+      QDRANT_API_KEY: ci
+      CLOUDFLARE_ACCOUNT_ID: ci
+      CLOUDFLARE_API_TOKEN: ci
+      GRAFANA_ADMIN_PASSWORD: ci
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate production compose
+        run: docker compose -f docker-compose.prod.yml config --quiet
+      - name: Build production images
+        run: docker compose -f docker-compose.prod.yml build migrate worker frontend
+      - name: Validate Nginx configuration
+        run: |
+          docker run --rm --add-host api:127.0.0.1 --add-host frontend:127.0.0.1 \
+            -v "$PWD/deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+            -v "$PWD/deploy/nginx/snippets:/etc/nginx/snippets:ro" \
+            -v "$PWD/deploy/nginx/conf.d:/etc/nginx/conf.d:ro" \
+            nginx:1.27-alpine nginx -t
+      - name: Verify images run as non-root and contain no .env
+        run: |
+          test "$(docker run --rm --entrypoint id documind-api:$IMAGE_TAG -un)" = node
+          ! docker run --rm --entrypoint ls documind-api:$IMAGE_TAG -a /app | grep -q '^\.env'
+          test "$(docker run --rm --entrypoint id documind-frontend:$IMAGE_TAG -un)" = nginx
+      - name: Publish images to GHCR (manual only)
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_images
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          for img in api worker frontend; do
+            docker tag documind-$img:$IMAGE_TAG ghcr.io/$owner/documind-$img:$IMAGE_TAG
+            docker push ghcr.io/$owner/documind-$img:$IMAGE_TAG
+          done
+      # Deployment target intentionally not configured. To deploy, add a job gated by a GitHub
+      # Environment with required reviewers that pulls IMAGE_TAG on the host and runs the
+      # commands in docs/DEPLOYMENT.md (migrate, then up -d). Credentials belong in Environment
+      # secrets, never in this repository.

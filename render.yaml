@@ -23,8 +23,12 @@ previews:
 # ─────────────────────────────────────────────────────────────────────────────
 envVarGroups:
 
-  # Secrets: auto-generated or prompted once in the Dashboard, shared by all services
-  # that reference this group. NEVER commit real values here.
+  # Secrets auto-generated once and shared by all services that reference this group.
+  # NEVER commit real values here.
+  #
+  # Render IGNORES `sync: false` inside environment groups (Blueprint spec), so every
+  # secret you must type in (CloudAMQP, Backblaze B2, Qdrant, Cloudflare Workers AI, DB role
+  # passwords) is declared per-service with `sync: false` — see documind-api below.
   - name: documind-secrets
     envVars:
       # Auth — generated once (base64, 256-bit ≈ 44 chars; ≥32 required by env.js)
@@ -35,53 +39,8 @@ envVarGroups:
       - key: COOKIE_SECRET
         generateValue: true
 
-      # CloudAMQP (RabbitMQ) — from your CloudAMQP instance page.
-      # RABBITMQ_URL must be the amqps:// (TLS) URL. The guest:guest default is
-      # rejected by the backend in production.
-      - key: RABBITMQ_URL
-        sync: false
-      - key: RABBITMQ_USER
-        sync: false
-      - key: RABBITMQ_PASSWORD
-        sync: false
-      - key: RABBITMQ_HOST
-        sync: false
-      - key: RABBITMQ_PORT
-        sync: false
-
-      # Backblaze B2 (S3-compatible document storage)
-      - key: MINIO_ENDPOINT
-        sync: false
-      - key: MINIO_ACCESS_KEY
-        sync: false
-      - key: MINIO_SECRET_KEY
-        sync: false
-
-      # Qdrant Cloud (vector search)
-      - key: QDRANT_URL
-        sync: false
-      - key: QDRANT_API_KEY
-        sync: false
-
-      # Ollama — reachable from Render. If Ollama runs on your own machine it must
-      # be exposed through a secure tunnel (e.g. Cloudflare Tunnel), NOT a raw
-      # port-forward: Ollama has no authentication.
-      - key: OLLAMA_BASE_URL
-        sync: false
-
-      # PostgreSQL login passwords, applied by `node migrate.js` (migrations 012/013
-      # created the roles with no usable password). Keep copies of these values.
-      - key: DB_API_PASSWORD
-        sync: false
-      - key: DB_WORKER_PASSWORD
-        sync: false
-
-      # Least-privilege database URLs (Phase B hardening — see docs/render-deploy.md).
-      # Initially leave DATABASE_URL to the fromDatabase owner reference on the API
-      # service below; after running migrations, paste the documind_api /
-      # documind_worker login URLs here and redeploy.
       # DATABASE_URL / WORKER_DATABASE_URL are set per-service, not here, because
-      # the API and the worker use different logins.
+      # the API and the worker use different logins (Phase B — docs/render-deploy.md).
 
   # Non-secret runtime configuration shared by API and worker
   - name: documind-config
@@ -96,20 +55,26 @@ envVarGroups:
         value: '443'
       - key: MINIO_USE_SSL
         value: 'true'
-      - key: MINIO_REGION
-        sync: false                # B2 region code, e.g. us-west-004 (matches MINIO_ENDPOINT)
+      # MINIO_REGION is prompted per-service (sync: false is ignored in groups)
       - key: MINIO_BUCKET
         value: documind-documents
+      # Versioned collection for the Cloudflare embedding model (created by the worker on
+      # first indexing). The pre-Cloudflare collection is kept untouched until re-indexing is
+      # verified; while QDRANT_LEGACY_COLLECTION names it, document deletion also cleans it.
+      # Clear QDRANT_LEGACY_COLLECTION (and only then delete that collection by hand) once retired.
       - key: QDRANT_COLLECTION
+        value: documind_chunks_cf_bge_base_v1
+      - key: QDRANT_LEGACY_COLLECTION
         value: documind_chunks
-      - key: OLLAMA_EMBEDDING_MODEL
-        value: nomic-embed-text
-      - key: OLLAMA_LLM_MODEL
-        value: 'llama3.2:1b'
-      - key: EMBEDDING_DIMENSION
+      # Cloudflare Workers AI models (account ID + token are prompted per service below)
+      - key: CLOUDFLARE_LLM_MODEL
+        value: '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+      - key: CLOUDFLARE_EMBEDDING_MODEL
+        value: '@cf/baai/bge-base-en-v1.5'
+      - key: CLOUDFLARE_EMBEDDING_DIMENSION
         value: '768'
-      - key: OLLAMA_TIMEOUT_MS
-        value: '120000'
+      - key: CLOUDFLARE_TIMEOUT_MS
+        value: '60000'
       - key: HEALTH_CHECK_TIMEOUT_MS
         value: '5000'              # cold-start dependencies need more than the 2s default
       - key: SHUTDOWN_TIMEOUT_MS
@@ -179,6 +144,58 @@ services:
         value: https://documind-frontend.onrender.com
       - key: APP_BASE_URL
         value: https://documind-frontend.onrender.com
+
+      # ── Prompted secrets (sync: false) — entered once in the Dashboard at the
+      #    first Blueprint sync, never stored in this file. Every one is required:
+      #    if left blank the backend falls back to a localhost/dev default, which
+      #    env.js rejects in production for credentials (B2 keys, RabbitMQ
+      #    guest:guest) and which fails /health/ready for B2/Qdrant.
+
+      # CloudAMQP (RabbitMQ) — from your CloudAMQP instance page.
+      # RABBITMQ_URL must be the amqps:// (TLS) URL.
+      - key: RABBITMQ_URL
+        sync: false
+      - key: RABBITMQ_USER
+        sync: false
+      - key: RABBITMQ_PASSWORD
+        sync: false
+      - key: RABBITMQ_HOST
+        sync: false
+      - key: RABBITMQ_PORT
+        sync: false                # 5671 for amqps
+
+      # Backblaze B2 (S3-compatible document storage)
+      - key: MINIO_ENDPOINT
+        sync: false                # host only: s3.<region>.backblazeb2.com
+      - key: MINIO_REGION
+        sync: false                # B2 region code, e.g. us-west-004 (matches MINIO_ENDPOINT)
+      - key: MINIO_ACCESS_KEY
+        sync: false                # B2 keyID
+      - key: MINIO_SECRET_KEY
+        sync: false                # B2 applicationKey
+
+      # Qdrant Cloud (vector search)
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+
+      # Cloudflare Workers AI (embeddings + LLM) — see docs/render-deploy.md §6.
+      # Account ID: 32 hex characters. Token: "Workers AI" template (Account › Workers AI ›
+      # Read + Edit), scoped to this account only. Server-side only, never VITE_*.
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+
+      # PostgreSQL login passwords for documind_api / documind_worker, applied by
+      # `node migrate.js` (migrations 012/013 created the roles with no usable
+      # password). Keep copies of these values — the worker's login URL uses one.
+      - key: DB_API_PASSWORD
+        sync: false
+      - key: DB_WORKER_PASSWORD
+        sync: false
+
       - fromGroup: documind-config
       - fromGroup: documind-secrets
 
@@ -238,5 +255,32 @@ services:
   #         type: keyvalue
   #         name: documind-redis
   #         property: connectionString
+  #     # sync: false values are per-service — enter the same values as the API.
+  #     - key: RABBITMQ_URL
+  #       sync: false
+  #     - key: RABBITMQ_USER
+  #       sync: false
+  #     - key: RABBITMQ_PASSWORD
+  #       sync: false
+  #     - key: RABBITMQ_HOST
+  #       sync: false
+  #     - key: RABBITMQ_PORT
+  #       sync: false
+  #     - key: MINIO_ENDPOINT
+  #       sync: false
+  #     - key: MINIO_REGION
+  #       sync: false
+  #     - key: MINIO_ACCESS_KEY
+  #       sync: false
+  #     - key: MINIO_SECRET_KEY
+  #       sync: false
+  #     - key: QDRANT_URL
+  #       sync: false
+  #     - key: QDRANT_API_KEY
+  #       sync: false
+  #     - key: CLOUDFLARE_ACCOUNT_ID       # same values as the API: query and chunk
+  #       sync: false                      # embeddings must come from one account/model
+  #     - key: CLOUDFLARE_API_TOKEN
+  #       sync: false
   #     - fromGroup: documind-config
   #     - fromGroup: documind-secrets

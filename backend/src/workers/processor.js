@@ -236,13 +236,18 @@ class DocumentProcessor {
           chunks,
         });
 
-        // Step 3a: Embedding Generation Stage
+        // Verify the versioned collection BEFORE spending provider quota on embeddings: it must
+        // exist with the model's dimension and hold no vectors from another embedding model.
+        const embeddingVersion = embeddingService.version;
+        await qdrantService.ensureCollection(env.QDRANT_COLLECTION, embeddingService.dimension, 'Cosine', { embeddingVersion });
+
+        // Step 3a: Embedding Generation Stage (batched provider calls)
         console.log(`[${this.workerId}] [Embedding] Starting embedding generation for ${insertedChunks.length} chunks (Doc ${documentId})...`);
         await jobRepo.updateJobStatus(client, jobId, { stage: 'embedding' });
 
         const chunkTexts = insertedChunks.map(c => c.content);
         stageStart = process.hrtime.bigint();
-        const embeddings = await embeddingService.embedTexts(chunkTexts, { concurrency: 3 });
+        const embeddings = await embeddingService.embedTexts(chunkTexts);
         console.log(`[${this.workerId}] [Embedding] Generated ${embeddings.length} embeddings successfully.`);
         recordStage('embedding', stageStart);
 
@@ -250,8 +255,6 @@ class DocumentProcessor {
         console.log(`[${this.workerId}] [Qdrant] Indexing ${insertedChunks.length} vectors into collection '${env.QDRANT_COLLECTION}'...`);
         await jobRepo.updateJobStatus(client, jobId, { stage: 'indexing' });
         stageStart = process.hrtime.bigint();
-
-        await qdrantService.ensureCollection(env.QDRANT_COLLECTION, env.EMBEDDING_DIMENSION);
 
         // Chunks were re-inserted with fresh IDs: drop this document's previous vectors so a
         // reprocess/retry never leaves stale points competing for top-k slots.
@@ -273,6 +276,7 @@ class DocumentProcessor {
             page_end: chunk.page_end,
             character_count: chunk.character_count,
             content_hash: crypto.createHash('sha256').update(chunk.content).digest('hex'),
+            embedding_version: embeddingVersion,
             created_at: chunk.created_at ? new Date(chunk.created_at).toISOString() : new Date().toISOString(),
           },
         }));
@@ -282,7 +286,7 @@ class DocumentProcessor {
         console.log(`[${this.workerId}] [Qdrant] Successfully indexed ${points.length} vectors for Doc ${documentId}.`);
 
         // Mark chunks as embedded in PostgreSQL
-        await chunkRepo.markChunksEmbedded(client, insertedChunks.map(c => c.id));
+        await chunkRepo.markChunksEmbedded(client, insertedChunks.map(c => c.id), embeddingVersion);
 
         // Update document status to 'ready' — unless it was deleted while we were working
         const readyRes = await client.query(
@@ -330,8 +334,11 @@ class DocumentProcessor {
       }
       console.error(`⚠️ [${this.workerId}] Processing error on Job ${jobId} (Attempt ${currentAttempt}/${maxAttempts}):`, procErr.message);
 
-      // Check whether error is permanent or retryable
+      // Check whether error is permanent or retryable. Provider errors flagged permanent
+      // (bad credentials, daily allocation exhausted, unknown model, oversized input) and an
+      // incompatible vector collection cannot be fixed by a retry: fail fast to the DLQ.
       const isPermanent =
+        procErr.permanent === true ||
         procErr.message.includes('not found') ||
         procErr.message.includes('Unsupported document') ||
         procErr.message.includes('no extractable text') ||

@@ -109,3 +109,14 @@ if (!isTestQueue(process.env.RABBITMQ_QUEUE))       process.env.RABBITMQ_QUEUE  
 if (!isTestQueue(process.env.RABBITMQ_RETRY_QUEUE)) process.env.RABBITMQ_RETRY_QUEUE = TEST_RETRY_QUEUE;
 if (!isTestQueue(process.env.RABBITMQ_DLQ))         process.env.RABBITMQ_DLQ         = TEST_DLQ;
 if (!isTestQueue(process.env.RABBITMQ_EXCHANGE))    process.env.RABBITMQ_EXCHANGE    = TEST_EXCHANGE;
+
+// ─── 5. Enforce a test-only Qdrant collection ────────────────────────────────
+//
+// The suites upsert and delete vectors. Never let them touch a development collection
+// inherited from .env: unless the shell already selected a collection whose name contains
+// "test", use the dedicated versioned test collection.
+
+if (!/test/i.test(process.env.QDRANT_COLLECTION || '')) {
+  process.env.QDRANT_COLLECTION = 'documind_test_chunks_cf_bge_base_v1';
+}
+delete process.env.QDRANT_LEGACY_COLLECTION;

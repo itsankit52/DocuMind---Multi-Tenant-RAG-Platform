@@ -1,89 +1,98 @@
 /**
  * Step 10 — Streaming unit tests (no database required)
  *
- *   1. NDJSON incremental parser (split objects, multiple objects per chunk, malformed lines)
- *   2. ollamaService.generateStream over real HTTP against a fake Ollama:
- *      network-level chunk splits, in-stream errors, premature EOF, abort, HTTP errors
+ *   1. Workers AI SSE incremental parser (split events, multiple events per chunk, CRLF, malformed)
+ *   2. llmService.generateStream over real HTTP against a fake Cloudflare Workers AI API:
+ *      network-level chunk splits, [DONE] handling, in-stream errors, premature EOF, idle
+ *      timeout, abort, HTTP errors, OpenAI-style deltas
  *   3. SSE helper formatting (safe multi-line encoding, heartbeat, event-name validation)
  *   4. SseSession lifecycle (single terminal event, timeout, disconnect, registry cleanup)
  */
 
 const { EventEmitter } = require('events');
-const ollamaService = require('../../src/llm/ollama.service');
+const llmService = require('../../src/llm/llm.service');
 const sseHelper = require('../../src/sse/sse.helper');
 const { SseSession, streamRegistry, ABORT_CODES } = require('../../src/sse/sse-session');
-const { startFakeOllama, writeSlowTokens, sleep, waitFor } = require('./fake-ollama');
+const { startFakeCloudflare, writeSseTokens } = require('../helpers/fake-cloudflare');
+const { sleep, waitFor } = require('./stream-utils');
 
 jest.setTimeout(30000);
 
 // ─────────────────────────────────────────────────────────────────────────────
-describe('1. NDJSON incremental parser', () => {
+describe('1. Workers AI SSE incremental parser', () => {
   const collect = () => {
     const items = [];
-    return { items, onItem: (i) => items.push(i) };
+    return { items, onData: (d) => items.push(d) };
   };
 
-  it('parses one JSON object per chunk', () => {
-    const { items, onItem } = collect();
-    const buffer = ollamaService.parseNdjsonChunk('', '{"response":"Hello "}\n', onItem);
+  it('parses one event per chunk', () => {
+    const { items, onData } = collect();
+    const buffer = llmService.parseSseChunk('', 'data: {"response":"Hello "}\n\n', onData);
     expect(buffer).toBe('');
-    expect(items).toEqual([{ response: 'Hello ' }]);
+    expect(items).toEqual(['{"response":"Hello "}']);
   });
 
-  it('reconstructs one JSON object split across two network chunks', () => {
-    const { items, onItem } = collect();
-    let buffer = ollamaService.parseNdjsonChunk('', '{"response":"Hel', onItem);
-    expect(buffer).toBe('{"response":"Hel');
+  it('reconstructs one event split across two network chunks', () => {
+    const { items, onData } = collect();
+    let buffer = llmService.parseSseChunk('', 'data: {"response":"Hel', onData);
     expect(items).toEqual([]);
-    buffer = ollamaService.parseNdjsonChunk(buffer, 'lo","done":false}\n', onItem);
+    buffer = llmService.parseSseChunk(buffer, 'lo"}\n\n', onData);
     expect(buffer).toBe('');
-    expect(items).toEqual([{ response: 'Hello', done: false }]);
+    expect(items).toEqual(['{"response":"Hello"}']);
   });
 
-  it('processes multiple JSON objects arriving in one chunk', () => {
-    const { items, onItem } = collect();
-    const incoming = '{"response":"Hello","done":false}\n{"response":" world","done":false}\n';
-    ollamaService.parseNdjsonChunk('', incoming, onItem);
-    expect(items.map(i => i.response).join('')).toBe('Hello world');
+  it('processes multiple events arriving in one chunk, including the [DONE] terminator', () => {
+    const { items, onData } = collect();
+    llmService.parseSseChunk('', 'data: {"response":"Hello"}\n\ndata: {"response":" world"}\n\ndata: [DONE]\n\n', onData);
+    expect(items).toEqual(['{"response":"Hello"}', '{"response":" world"}', '[DONE]']);
   });
 
-  it('keeps an incomplete trailing object while emitting the complete ones', () => {
-    const { items, onItem } = collect();
-    const buffer = ollamaService.parseNdjsonChunk('', '{"response":"a"}\n{"respo', onItem);
-    expect(items).toEqual([{ response: 'a' }]);
-    expect(buffer).toBe('{"respo');
+  it('handles CRLF line endings, including a CRLF split across chunks', () => {
+    const { items, onData } = collect();
+    let buffer = llmService.parseSseChunk('', 'data: {"response":"a"}\r', onData);
+    buffer = llmService.parseSseChunk(buffer, '\n\r\ndata: {"response":"b"}\r\n\r\n', onData);
+    expect(items).toEqual(['{"response":"a"}', '{"response":"b"}']);
+    expect(buffer).toBe('');
   });
 
-  it('skips malformed lines and blank lines without forwarding them', () => {
-    const { items, onItem } = collect();
-    ollamaService.parseNdjsonChunk('', '\n  \n{not json}\n{"response":"valid"}\n\n', onItem);
-    expect(items).toEqual([{ response: 'valid' }]);
+  it('keeps an incomplete trailing event and ignores comment/event lines', () => {
+    const { items, onData } = collect();
+    const buffer = llmService.parseSseChunk('', ': keep-alive\n\nevent: message\ndata: {"response":"a"}\n\ndata: {"resp', onData);
+    expect(items).toEqual(['{"response":"a"}']);
+    expect(buffer).toBe('data: {"resp');
   });
 
-  it('propagates errors thrown by the item callback (not swallowed)', () => {
-    expect(() => ollamaService.parseNdjsonChunk('', '{"response":"a"}\n', () => {
+  it('propagates errors thrown by the data callback (not swallowed)', () => {
+    expect(() => llmService.parseSseChunk('', 'data: x\n\n', () => {
       throw new Error('callback failure');
     })).toThrow('callback failure');
   });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-describe('2. ollamaService.generateStream against a fake Ollama HTTP server', () => {
+describe('2. llmService.generateStream against a fake Workers AI HTTP server', () => {
   let fake;
-  const originalBaseUrl = ollamaService.baseUrl;
+  const original = { baseUrl: llmService.client.baseUrl, idle: llmService.streamIdleTimeoutMs };
 
   beforeAll(async () => {
-    fake = await startFakeOllama();
-    ollamaService.baseUrl = fake.url;
+    fake = await startFakeCloudflare();
+    llmService.client.baseUrl = fake.url;
   });
   afterAll(async () => {
-    ollamaService.baseUrl = originalBaseUrl;
+    llmService.client.baseUrl = original.baseUrl;
+    llmService.streamIdleTimeoutMs = original.idle;
     await fake.close();
   });
+  beforeEach(() => {
+    fake.llmHandler = null;
+    llmService.streamIdleTimeoutMs = original.idle;
+  });
+
+  const sse = (res) => { res.statusCode = 200; res.setHeader('Content-Type', 'text/event-stream'); };
 
   const run = (opts = {}) => {
     const tokens = [];
-    const promise = ollamaService.generateStream({
+    const promise = llmService.generateStream({
       userQuestion: 'q',
       contextText: 'ctx',
       onToken: (t) => tokens.push(t),
@@ -92,10 +101,11 @@ describe('2. ollamaService.generateStream against a fake Ollama HTTP server', ()
     return { tokens, promise };
   };
 
-  it('requests stream:true and reassembles objects split at arbitrary byte boundaries', async () => {
-    fake.handler = async (req, res) => {
-      const wire = '{"response":"Hel' + '|' + 'lo","done":false}\n{"response":" wor' + '|'
-        + 'ld","done":false}\n{"response":"!","done":false}\n{"response":"","done":true,"done_reason":"stop"}\n';
+  it('requests stream:true and reassembles events split at arbitrary byte boundaries', async () => {
+    fake.llmHandler = async (req, res) => {
+      sse(res);
+      const wire = 'data: {"response":"Hel' + '|' + 'lo"}\n\ndata: {"response":" wor' + '|'
+        + 'ld"}\n' + '|' + '\ndata: {"response":"!"}\n\ndata: {"response":"","usage":{"completion_tokens":3}}\n\ndata: [DO' + '|' + 'NE]\n\n';
       for (const part of wire.split('|')) {
         res.write(part);
         await sleep(15); // force separate network chunks
@@ -104,52 +114,83 @@ describe('2. ollamaService.generateStream against a fake Ollama HTTP server', ()
     };
     const { tokens, promise } = run();
     const result = await promise;
-    expect(fake.requests[fake.requests.length - 1].body.stream).toBe(true);
+    const body = fake.requests[fake.requests.length - 1].body;
+    expect(body.stream).toBe(true);
+    expect(body.messages.map(m => m.role)).toEqual(['system', 'user']);
     expect(tokens.join('')).toBe('Hello world!');
     expect(result).toEqual({ fullAnswer: 'Hello world!', finishReason: 'stop' });
   });
 
-  it('handles a final object without trailing newline and maps done_reason=length', async () => {
-    fake.handler = async (req, res) => {
-      res.end('{"response":"cut","done":false}\n{"response":"","done":true,"done_reason":"length"}');
+  it('handles a final [DONE] without a trailing blank line and maps max_tokens usage to length', async () => {
+    fake.llmHandler = async (req, res, body) => {
+      sse(res);
+      res.end(`data: {"response":"cut"}\n\ndata: {"response":"","usage":{"completion_tokens":${body.max_tokens}}}\n\ndata: [DONE]`);
     };
-    const { promise } = run();
-    await expect(promise).resolves.toEqual({ fullAnswer: 'cut', finishReason: 'length' });
+    await expect(run().promise).resolves.toEqual({ fullAnswer: 'cut', finishReason: 'length' });
   });
 
-  it('rejects when Ollama reports an error inside the stream', async () => {
-    fake.handler = async (req, res) => {
-      res.end('{"response":"partial","done":false}\n{"error":"model runner crashed"}\n');
+  it('accepts OpenAI-style delta events and finish_reason', async () => {
+    fake.llmHandler = async (req, res) => {
+      sse(res);
+      res.end('data: {"choices":[{"delta":{"content":"Hi"}}]}\n\ndata: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n');
+    };
+    await expect(run().promise).resolves.toEqual({ fullAnswer: 'Hi', finishReason: 'length' });
+  });
+
+  it('skips malformed events without forwarding them', async () => {
+    fake.llmHandler = async (req, res) => {
+      sse(res);
+      res.end('data: {not json}\n\ndata: {"response":"ok"}\n\ndata: [DONE]\n\n');
     };
     const { tokens, promise } = run();
-    await expect(promise).rejects.toThrow(/Ollama stream error/);
+    await expect(promise).resolves.toEqual({ fullAnswer: 'ok', finishReason: 'stop' });
+    expect(tokens).toEqual(['ok']);
+  });
+
+  it('rejects when the provider reports an error inside the stream', async () => {
+    fake.llmHandler = async (req, res) => {
+      sse(res);
+      res.end('data: {"response":"partial"}\n\ndata: {"error":"model runner crashed"}\n\n');
+    };
+    const { tokens, promise } = run();
+    await expect(promise).rejects.toThrow(/Cloudflare Workers AI stream error/);
     expect(tokens).toEqual(['partial']);
   });
 
-  it('rejects when the stream ends before done:true (truncated upstream)', async () => {
-    fake.handler = async (req, res) => res.end('{"response":"half","done":false}\n');
+  it('rejects when the stream ends before [DONE] (truncated upstream)', async () => {
+    fake.llmHandler = async (req, res) => { sse(res); res.end('data: {"response":"half"}\n\n'); };
     await expect(run().promise).rejects.toThrow(/ended before generation completed/);
   });
 
-  it('rejects on non-2xx HTTP status', async () => {
-    fake.handler = async (req, res) => {
-      res.statusCode = 500;
-      res.end('{"error":"internal detail"}');
+  it('rejects on non-2xx HTTP status with a classified error (no raw body forwarded)', async () => {
+    fake.llmHandler = async (req, res) => {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ success: false, errors: [{ code: 5004, message: 'Invalid input' }] }));
     };
-    await expect(run().promise).rejects.toThrow(/Ollama LLM API error \(500\)/);
+    await expect(run().promise).rejects.toMatchObject({ name: 'CloudflareAIError', kind: 'invalid_request', status: 400 });
   });
 
   it('rejects when the upstream connection drops mid-stream', async () => {
-    fake.handler = async (req, res) => {
-      res.write('{"response":"a","done":false}\n');
+    fake.llmHandler = async (req, res) => {
+      sse(res);
+      res.write('data: {"response":"a"}\n\n');
       await sleep(20);
       res.destroy();
     };
     await expect(run().promise).rejects.toThrow();
   });
 
+  it('fails a stream that goes idle (no events) for longer than the idle timeout', async () => {
+    llmService.streamIdleTimeoutMs = 150;
+    fake.llmHandler = async (req, res) => { sse(res); res.write('data: {"response":"a"}\n\n'); /* then silence */ };
+    await expect(run().promise).rejects.toMatchObject({ kind: 'timeout' });
+    const record = fake.requests[fake.requests.length - 1];
+    expect(await waitFor(() => record.aborted, 3000)).toBe(true);
+  });
+
   it('aborts the upstream HTTP request when the signal fires mid-stream', async () => {
-    fake.handler = async (req, res) => writeSlowTokens(res, { delayMs: 20 });
+    fake.llmHandler = async (req, res) => writeSseTokens(res, { delayMs: 20 });
     const controller = new AbortController();
     const { tokens, promise } = run({
       signal: controller.signal,
@@ -163,7 +204,9 @@ describe('2. ollamaService.generateStream against a fake Ollama HTTP server', ()
   it('rejects with AbortError when the signal is already aborted', async () => {
     const controller = new AbortController();
     controller.abort();
+    const before = fake.requests.length;
     await expect(run({ signal: controller.signal }).promise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fake.requests.length).toBe(before);
   });
 });
 
