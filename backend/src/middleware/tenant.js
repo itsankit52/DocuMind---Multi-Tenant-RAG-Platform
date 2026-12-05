@@ -18,13 +18,18 @@ async function tenantMiddleware(req, res, next) {
     return next(new AppError('Organization ID must be a valid UUID.', 400));
   }
 
+  // One canonical form: Postgres compares UUIDs case-insensitively, but Qdrant payload filters
+  // and the retrieval cross-check compare strings exactly (an uppercase header found nothing and
+  // left orphan vectors on delete).
+  const tenantId = organizationId.toLowerCase();
+
   if (!req.user || !req.user.id) {
     return next(new AppError('User must be authenticated before resolving tenant context.', 401));
   }
 
   let membership;
   try {
-    membership = await orgRepo.validateMembership(req.user.id, organizationId);
+    membership = await orgRepo.validateMembership(req.user.id, tenantId);
   } catch (err) {
     return next(AppError.from(err));
   }
@@ -33,9 +38,9 @@ async function tenantMiddleware(req, res, next) {
     return next(new AppError('You do not belong to this organization or have no active membership.', 403));
   }
 
-  res.locals.tenantId = organizationId;
+  res.locals.tenantId = tenantId;
   res.locals.userRole = membership.role;
-  req.tenantId = organizationId;
+  req.tenantId = tenantId;
   req.userRole = membership.role;
 
   next();

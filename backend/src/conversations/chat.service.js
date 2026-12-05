@@ -36,6 +36,8 @@ const MAX_CONVERSATION_MESSAGES = parseInt(env.MAX_CONVERSATION_MESSAGES || '10'
 // Maximum total characters from conversation history injected into the prompt.
 // Override with MAX_CONVERSATION_CONTEXT_CHARS env var.
 const MAX_CONVERSATION_CONTEXT_CHARS = parseInt(env.MAX_CONVERSATION_CONTEXT_CHARS || '4000', 10);
+// Delimiters the prompt uses around history and document sources (see context.service.js).
+const PROMPT_MARKER_RE = /\[\s*(END OF PRIOR CONVERSATION HISTORY|PRIOR CONVERSATION HISTORY|END OF SOURCE|DOCUMENT SOURCE)[^\]]*\]/gi;
 
 // Maximum length of a user question.
 const CHAT_MAX_QUESTION_LENGTH = parseInt(
@@ -290,15 +292,19 @@ class ChatService {
     const lines = [];
     let totalChars = 0;
 
-    for (const msg of historyMessages) {
+    // Newest first: when the history exceeds the budget, the oldest turns are dropped (the most
+    // recent exchange is what a follow-up question refers to). Earlier messages are untrusted:
+    // they must not be able to forge the history/source delimiters.
+    for (let i = historyMessages.length - 1; i >= 0; i -= 1) {
+      const msg = historyMessages[i];
       const label = msg.role === 'user' ? 'User' : 'Assistant';
-      const line = `${label}: ${msg.content}`;
+      const line = `${label}: ${String(msg.content || '').replace(PROMPT_MARKER_RE, '[marker removed]')}`;
 
       if (totalChars + line.length > MAX_CONVERSATION_CONTEXT_CHARS) {
         break; // Hard stop — don't overflow context
       }
 
-      lines.push(line);
+      lines.unshift(line);
       totalChars += line.length;
     }
 

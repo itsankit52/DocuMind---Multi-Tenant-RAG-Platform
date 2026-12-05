@@ -132,7 +132,7 @@ router.get('/callback', googleRateLimiter, async (req, res, next) => {
     }
 
     const { user, created } = await googleService.signInWithGoogle(identity);
-    setSessionCookies(res, authService.generateTokens(user));
+    setSessionCookies(res, await authService.generateTokens(user));
     return res.redirect(302, completionUrl({ status: created ? 'signed_up' : 'signed_in' }));
   } catch (err) {
     if (err instanceof google.GoogleAuthError) return fail(err.code);

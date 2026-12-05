@@ -62,7 +62,9 @@ class RetrievalService {
         () => embeddingService.embedText(validatedQuestion),
       );
     } catch (embErr) {
-      throw new AppError(`Failed to generate query embedding: ${embErr.message}`, 503);
+      // Provider details (quota, model, upstream text) stay in the log, never in the response
+      logger.warn('Query embedding failed', { error: embErr });
+      throw new AppError('Failed to generate query embedding. Please try again shortly.', 503);
     }
 
     // Stage 2: Qdrant similarity search with mandatory organization_id filter
@@ -80,7 +82,8 @@ class RetrievalService {
       if (qdrantService.isMissingCollectionError(qdrantErr)) {
         return [];
       }
-      throw new AppError(`Vector search error: ${qdrantErr.message}`, 503);
+      logger.warn('Vector search failed', { error: qdrantErr });
+      throw new AppError('Document search is temporarily unavailable. Please try again shortly.', 503);
     }
 
     if (!searchResults || searchResults.length === 0) {

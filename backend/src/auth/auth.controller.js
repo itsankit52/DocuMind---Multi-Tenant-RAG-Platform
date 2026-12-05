@@ -1,7 +1,9 @@
 const express = require('express');
+const crypto = require('crypto');
 const zod = require('zod');
-const jwt = require('jsonwebtoken');
 const authService = require('../auth/auth.service');
+const refreshTokens = require('./refresh-tokens');
+const logger = require('../observability/logger');
 const AppError = require('../utils/AppError');
 const authMiddleware = require('../middleware/auth');
 const orgRepo = require('../repositories/org.repository');
@@ -13,10 +15,41 @@ const { setSessionCookies } = require('./session-cookies');
 
 const router = express.Router();
 
-const authRateLimiter = rateLimiter({
-  windowMs: 15 * 60 * 1000,
+// Fixed key per route (never derived from the request path, which Express matches
+// case-insensitively and with an optional trailing slash). Memory fallback keeps the limits
+// in force, per process, while Redis is unreachable.
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const loginRateLimiter = rateLimiter({
+  windowMs: AUTH_WINDOW_MS,
   max: 20,
-  keyGenerator: (req) => `ratelimit:auth:${req.ip}:${req.baseUrl || ''}${req.path}`,
+  memoryFallback: true,
+  keyGenerator: (req) => `ratelimit:auth:login:${req.ip}`,
+});
+
+// Second limit per target account, so guessing one password from many IP addresses is bounded
+// too. Keyed by a hash of the normalized email (no address in Redis keys or logs).
+const emailKey = (raw) => (typeof raw === 'string' && raw.trim()
+  ? crypto.createHash('sha256').update(raw.trim().toLowerCase()).digest('hex')
+  : null);
+const loginAccountRateLimiter = rateLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 30,
+  memoryFallback: true,
+  keyGenerator: (req) => `ratelimit:auth:login-account:${emailKey(req.body && req.body.email) || `none:${req.ip}`}`,
+});
+
+const registerRateLimiter = rateLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 20,
+  memoryFallback: true,
+  keyGenerator: (req) => `ratelimit:auth:register:${req.ip}`,
+});
+
+const refreshRateLimiter = rateLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 120,
+  memoryFallback: true,
+  keyGenerator: (req) => `ratelimit:auth:refresh:${req.ip}`,
 });
 
 const registerSchema = zod.object({
@@ -32,7 +65,7 @@ const loginSchema = zod.object({
   password: zod.string().min(1, 'Password is required').max(128, 'Invalid credentials'),
 });
 
-router.post('/register', authRateLimiter, async (req, res, next) => {
+router.post('/register', registerRateLimiter, async (req, res, next) => {
   try {
     const parseResult = registerSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -57,7 +90,7 @@ router.post('/register', authRateLimiter, async (req, res, next) => {
   }
 });
 
-router.post('/login', authRateLimiter, async (req, res, next) => {
+router.post('/login', loginRateLimiter, loginAccountRateLimiter, async (req, res, next) => {
   try {
     const parseResult = loginSchema.safeParse(req.body);
     if (!parseResult.success) {
@@ -84,22 +117,28 @@ router.post('/login', authRateLimiter, async (req, res, next) => {
   }
 });
 
-router.post('/refresh', async (req, res, next) => {
+router.post('/refresh', refreshRateLimiter, async (req, res, next) => {
   try {
-    const refreshToken = (req.cookies && req.cookies.refreshToken) || req.body.refreshToken;
+    const refreshToken = (req.cookies && req.cookies.refreshToken) || (req.body && req.body.refreshToken);
 
     if (!refreshToken) {
       return next(new AppError('Refresh token is required.', 400));
     }
 
-    const decoded = jwt.verify(refreshToken, env.JWT_REFRESH_SECRET);
-    const user = await userRepo.findById(decoded.userId);
+    if (typeof refreshToken !== 'string' || refreshToken.length > 4096) {
+      return next(new AppError('Invalid or expired refresh token.', 401));
+    }
+
+    // Consumes the presented token (single use) and issues its successor (refresh-tokens.js).
+    const rotated = await refreshTokens.rotate(refreshToken);
+    const user = await userRepo.findById(rotated.userId);
 
     if (!user || user.status !== 'active') {
+      await refreshTokens.revokeAllForUser(rotated.userId);
       return next(new AppError('Invalid refresh token or user is no longer active.', 401));
     }
 
-    const tokens = authService.generateTokens(user);
+    const tokens = { accessToken: authService.signAccessToken(user.id), refreshToken: rotated.token };
 
     setSessionCookies(res, tokens);
 
@@ -110,11 +149,25 @@ router.post('/refresh', async (req, res, next) => {
       },
     });
   } catch (err) {
-    next(new AppError('Invalid or expired refresh token.', 401));
+    if (err instanceof refreshTokens.RefreshTokenError) {
+      if (err.reason === 'reused') logger.warn('Refresh token reuse detected; token family revoked', { operation: 'auth_refresh' });
+      return next(new AppError('Invalid or expired refresh token.', 401));
+    }
+    // Database or other server failure: not the client's fault, and the session stays valid.
+    logger.error('Token refresh failed', { operation: 'auth_refresh', error: err });
+    next(new AppError('Could not refresh the session. Please try again.', 503));
   }
 });
 
-router.post('/logout', (req, res) => {
+router.post('/logout', refreshRateLimiter, async (req, res) => {
+  // Revoke the server-side session (the refresh-token family) as well as the cookies. Failure to
+  // revoke never blocks logout.
+  const presented = (req.cookies && req.cookies.refreshToken) || (req.body && req.body.refreshToken);
+  if (typeof presented === 'string' && presented.length <= 4096) {
+    await refreshTokens.revokeFamily(presented).catch((err) => {
+      logger.warn('Logout could not revoke the refresh token', { operation: 'auth_logout', error: err });
+    });
+  }
   const isProduction = env.NODE_ENV === 'production';
   const sameSite = env.COOKIE_SAME_SITE || 'Strict';
   const secure = isProduction || sameSite === 'None';

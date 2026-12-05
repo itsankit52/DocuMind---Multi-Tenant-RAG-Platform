@@ -196,7 +196,10 @@ describe('every other limiter keeps fail-open (real controller wiring)', () => {
     });
     const limiter = limiterEntries(entries);
     expect(limiter.length).toBeGreaterThanOrEqual(1); // the limiter really ran and failed
-    expect(limiter.every(e => e.failClosed === false && e.message === 'Rate limiter error; request allowed (fail-open)')).toBe(true);
+    // Sign-in / registration limiters keep counting per process (memory fallback); the rest fail open.
+    expect(limiter.every(e => e.failClosed === false && e.message === (e.memoryFallback
+      ? 'Rate limiter error; request counted in memory (fallback)'
+      : 'Rate limiter error; request allowed (fail-open)'))).toBe(true);
     expect(consoleCalls).toEqual([]);
   });
 
@@ -277,7 +280,9 @@ describe('configuration', () => {
         if (/failClosed\s*:\s*true/.test(m[2])) optIns.push(`${path.basename(f)}:${m[1]}`);
       }
     }
-    expect(limiters).toBe(9); // 9th: googleRateLimiter (auth/google.controller.js), fail-open like the other auth limiters
+    // auth.controller.js: login (per IP), login-account (per email), register, refresh; plus
+    // googleRateLimiter and the organization / invitation limiters
+    expect(limiters).toBe(12);
     expect(optIns.sort()).toEqual(['invitation.controller.js:acceptRateLimiter', 'invitation.controller.js:previewRateLimiter']);
   });
 });

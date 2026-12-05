@@ -35,6 +35,13 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-XSS-Protection', '1; mode=block');
+  // The API serves JSON, SSE and file downloads only: nothing it returns may run scripts or be
+  // framed, and it never needs to send a Referer onward.
+  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  if (env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
@@ -46,6 +53,19 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Organization-Id', 'X-Tenant-Id', 'X-Request-Id', 'Idempotency-Key'],
 }));
+
+// Cross-site request forgery guard. Session cookies are SameSite=None in the split-domain Render
+// deployment, so a browser on another site would attach them to a form POST. Browsers always send
+// Origin on cross-site POST/PUT/PATCH/DELETE: such a request is accepted only from an allowed
+// frontend origin. Requests without Origin (server-to-server, CLI, tests) are unaffected.
+const allowedOrigins = new Set(env.CORS_ORIGIN.split(',').map(o => o.trim()).filter(Boolean));
+app.use('/api', (req, res, next) => {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+  const origin = req.headers.origin;
+  // '*' can only be configured outside production (env.js rejects it there)
+  if (origin === undefined || allowedOrigins.has(origin) || allowedOrigins.has('*')) return next();
+  return next(new AppError('Cross-site request blocked.', 403));
+});
 
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser(env.COOKIE_SECRET));
@@ -59,7 +79,7 @@ app.get('/metrics', metricsHandler);
 const ragRateLimiter = rateLimiter({
   windowMs: 60 * 1000,
   max: 60,
-  keyGenerator: (req) => `ratelimit:rag:${req.tenantId || req.ip}:${req.baseUrl || ''}${req.path}`,
+  keyGenerator: (req) => `ratelimit:rag:${req.tenantId || req.ip}:${rateLimiter.routeKey(req)}`,
 });
 
 // Routes

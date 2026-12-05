@@ -11,7 +11,7 @@
  *   5. oauth_accounts.user_id FK cascades on user deletion
  *   6. Existing password users are unaffected by the migration
  *   7. oauth_accounts has no RLS (consistent with users / memberships)
- *   8. documind_app holds only SELECT/INSERT/UPDATE/DELETE on oauth_accounts
+ *   8. documind_app holds only SELECT/INSERT/UPDATE on oauth_accounts (DELETE revoked by migration 016)
  *
  * Uses the same pool / truncateAll pattern as the rest of the security suite.
  * Never calls any application service layer — raw SQL only, so the tests
@@ -347,7 +347,7 @@ describe('7. No RLS on oauth_accounts', () => {
 //    Verifies the role holds exactly the privileges granted in the migration.
 // ─────────────────────────────────────────────────────────────────────────────
 describe('8. documind_app privileges on oauth_accounts', () => {
-  test('documind_app has SELECT, INSERT, UPDATE, DELETE on oauth_accounts', async () => {
+  test('documind_app has SELECT, INSERT, UPDATE (DELETE revoked by migration 016) on oauth_accounts', async () => {
     // Only run this check if the role exists (dev + production databases have it;
     // a bare test database that skipped migration 002 would not).
     const { rows: roleExists } = await pool.query(
@@ -372,7 +372,8 @@ describe('8. documind_app privileges on oauth_accounts', () => {
     expect(granted).toContain('SELECT');
     expect(granted).toContain('INSERT');
     expect(granted).toContain('UPDATE');
-    expect(granted).toContain('DELETE');
+    // Nothing deletes OAuth links (unlinking is not offered); migration 016 revoked DELETE
+    expect(granted).not.toContain('DELETE');
     // Must NOT hold TRUNCATE, TRIGGER, or REFERENCES
     expect(granted).not.toContain('TRUNCATE');
     expect(granted).not.toContain('TRIGGER');

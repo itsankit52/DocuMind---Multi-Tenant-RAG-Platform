@@ -118,9 +118,13 @@ function tokenMatches(header, token) {
 async function metricsHandler(req, res) {
   if (!env.METRICS_ENABLED) return res.status(404).json({ status: 'fail', message: 'Not found' });
 
+  // Without a token, only a direct private-network client may scrape. A request relayed by a
+  // reverse proxy (Render, Nginx...) also arrives from a private address, but carries forwarding
+  // headers: those are internet clients and are refused.
+  const proxied = ['x-forwarded-for', 'forwarded', 'x-real-ip'].some(h => req.headers[h] !== undefined);
   const allowed = env.METRICS_TOKEN
     ? tokenMatches(req.headers.authorization, env.METRICS_TOKEN)
-    : isPrivateAddress(req.socket && req.socket.remoteAddress);
+    : !proxied && isPrivateAddress(req.socket && req.socket.remoteAddress);
   if (!allowed) return res.status(403).json({ status: 'fail', message: 'Forbidden' });
 
   try {

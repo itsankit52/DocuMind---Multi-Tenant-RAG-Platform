@@ -87,12 +87,36 @@ describe('migration 013: catalog', () => {
 
   test('documind_worker: LOGIN, NOINHERIT, no superuser/BYPASSRLS/createdb/createrole; only SET documind_app', async () => {
     const { rows: [r] } = await pool.query(
-      "SELECT rolcanlogin, rolinherit, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication, rolpassword IS NULL AS no_password FROM pg_authid WHERE rolname = 'documind_worker'");
-    expect(r).toEqual({ rolcanlogin: true, rolinherit: false, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, no_password: true });
+      "SELECT rolcanlogin, rolinherit, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication FROM pg_authid WHERE rolname = 'documind_worker'");
+    expect(r).toEqual({ rolcanlogin: true, rolinherit: false, rolsuper: false, rolbypassrls: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false });
     const { rows } = await pool.query(
       `SELECT r.rolname, m.inherit_option, m.set_option, m.admin_option FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
        WHERE m.member = 'documind_worker'::regrole`);
     expect(rows).toEqual([{ rolname: 'documind_app', inherit_option: false, set_option: true, admin_option: false }]);
+  });
+
+  // Roles are cluster-wide: a test database that shares its PostgreSQL server with a local dev
+  // database sees the password the developer set for local logins. What must hold everywhere:
+  // the migration never sets a password (deployments do), any password that exists is stored
+  // as a SCRAM-SHA-256 verifier, and a wrong password is always rejected.
+  test('documind_worker credentials: migration sets no password; stored only as SCRAM; wrong password rejected', async () => {
+    const sql = fs.readFileSync(path.join(__dirname, '../../migrations/013_worker_role.sql'), 'utf8')
+      .replace(/--[^\n]*/g, '');
+    expect(sql).not.toMatch(/\bPASSWORD\b/i);
+
+    const { rows: [p] } = await pool.query(
+      "SELECT rolpassword IS NULL AS no_password, coalesce(rolpassword LIKE 'SCRAM-SHA-256$%', false) AS scram FROM pg_authid WHERE rolname = 'documind_worker'");
+    expect(p.no_password || p.scram).toBe(true);
+
+    const url = new URL(process.env.DATABASE_URL);
+    url.username = 'documind_worker';
+    url.password = `wrong-${crypto.randomBytes(12).toString('hex')}`;
+    const { Client } = require('pg');
+    const client = new Client({ connectionString: url.toString(), connectionTimeoutMillis: 5000 });
+    let error = null;
+    try { await client.connect(); } catch (err) { error = err; } finally { await client.end().catch(() => {}); }
+    // 28P01 invalid_password; 28000 invalid_authorization_specification (e.g. no pg_hba entry)
+    expect(error && ['28P01', '28000'].includes(error.code)).toBe(true);
   });
 
   test('documind_worker direct privileges: SELECT and UPDATE on outbox_events only', async () => {
@@ -119,7 +143,10 @@ describe('migration 013: catalog', () => {
     const { rows: pol } = await pool.query(
       "SELECT policyname, roles::text[] AS roles, cmd, qual, with_check FROM pg_policies WHERE tablename = 'document_processing_jobs' ORDER BY policyname");
     expect(pol.map(p => p.policyname)).toEqual(['tenant_isolation_doc_jobs', 'worker_router_stale_scan']);
-    expect(pol[1]).toEqual({ policyname: 'worker_router_stale_scan', roles: ['documind_worker_router'], cmd: 'SELECT', qual: 'true', with_check: null });
+    // Migration 016: only while current_user IS the router role (inside its SECURITY DEFINER
+    // function), so members that inherit the role (the managed-DB owner) no longer match.
+    expect(pol[1]).toEqual({ policyname: 'worker_router_stale_scan', roles: ['documind_worker_router'], cmd: 'SELECT',
+      qual: "(CURRENT_USER = 'documind_worker_router'::name)", with_check: null });
   });
 
   test('014 (forward correction) applied once with the checksum of the file on disk', async () => {

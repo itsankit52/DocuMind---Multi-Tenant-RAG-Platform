@@ -129,7 +129,8 @@ describe('accounts', () => {
     expect(access).toMatch(/SameSite=Strict/i);
     expect(cookies.find(c => c.startsWith('refreshToken='))).toMatch(/HttpOnly/i);
     const decoded = jwt.verify(access.split(';')[0].split('=')[1], env.JWT_ACCESS_SECRET);
-    expect(Object.keys(decoded).sort()).toEqual(['exp', 'iat', 'userId']);
+    expect(Object.keys(decoded).sort()).toEqual(['exp', 'iat', 'typ', 'userId']); // no email/name in the token
+    expect(decoded.typ).toBe('access');
     expect(decoded.userId).toBe(user.id);
     const me = await agent.get('/api/auth/me');
     expect(me.status).toBe(200);

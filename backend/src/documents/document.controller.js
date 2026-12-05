@@ -13,6 +13,10 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: maxSizeBytes,
+    files: 1, // exactly one file part ("file")
+    fields: 5, // the frontend sends no text fields; a few are tolerated, never unbounded
+    fieldSize: 1024,
+    parts: 6,
   },
 });
 
@@ -26,7 +30,9 @@ function uploadSingleFile(req, res, next) {
         }
         return next(new AppError(`Upload error: ${err.message}`, 400));
       }
-      return next(err);
+      // Anything else comes from the multipart parser (malformed part header, truncated body,
+      // ...): a bad request, not a server failure. Parser text is not echoed.
+      return next(new AppError('Malformed upload request.', 400));
     }
     next();
   });

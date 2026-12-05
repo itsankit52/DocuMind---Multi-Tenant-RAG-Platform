@@ -184,6 +184,10 @@ const productionSchema = envSchema.superRefine((data, ctx) => {
   if (/\/\/guest:guest@/.test(data.RABBITMQ_URL)) {
     ctx.addIssue({ code: 'custom', path: ['RABBITMQ_URL'], message: 'Default RabbitMQ guest credentials are not allowed in production' });
   }
+  // With one shared secret a 7-day refresh token would also verify as an access token.
+  if (data.JWT_ACCESS_SECRET === data.JWT_REFRESH_SECRET) {
+    ctx.addIssue({ code: 'custom', path: ['JWT_REFRESH_SECRET'], message: 'JWT_REFRESH_SECRET must differ from JWT_ACCESS_SECRET in production' });
+  }
   // SameSite=None requires Secure=true; cookies from an HTTP origin are rejected by browsers.
   if (data.COOKIE_SAME_SITE === 'None' && data.NODE_ENV === 'production') {
     // Secure is set automatically in production (session-cookies.js), so this is fine.

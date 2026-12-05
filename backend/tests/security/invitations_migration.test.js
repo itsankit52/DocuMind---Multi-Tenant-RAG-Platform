@@ -425,7 +425,7 @@ describe('5. Row-Level Security definition', () => {
     const router = rows.find(r => r.policyname === 'token_router_lookup');
     expect(router).toEqual({
       policyname: 'token_router_lookup', permissive: 'PERMISSIVE', roles: ['documind_token_router'],
-      cmd: 'SELECT', qual: 'true', with_check: null,
+      cmd: 'SELECT', qual: "(CURRENT_USER = 'documind_token_router'::name)", with_check: null, // migration 016
     });
     const p = rows.find(r => r.policyname !== 'token_router_lookup');
     expect(p.policyname).toBe('tenant_isolation_organization_invitations');

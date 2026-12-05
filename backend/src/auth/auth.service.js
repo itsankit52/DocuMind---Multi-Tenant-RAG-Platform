@@ -3,6 +3,7 @@ const argon2 = require('argon2');
 const userRepo = require('../repositories/user.repository');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
+const refreshTokens = require('./refresh-tokens');
 
 // Verified against when the email is unknown so login timing does not reveal which accounts exist.
 let dummyHashPromise = null;
@@ -17,20 +18,17 @@ class AuthService {
     return await argon2.verify(hash, password);
   }
 
-  generateTokens(user) {
-    const accessToken = jwt.sign(
-      { userId: user.id },
-      env.JWT_ACCESS_SECRET,
-      { expiresIn: env.JWT_ACCESS_EXPIRATION }
-    );
+  signAccessToken(userId) {
+    return jwt.sign({ userId, typ: 'access' }, env.JWT_ACCESS_SECRET, {
+      algorithm: 'HS256',
+      expiresIn: env.JWT_ACCESS_EXPIRATION,
+    });
+  }
 
-    const refreshToken = jwt.sign(
-      { userId: user.id },
-      env.JWT_REFRESH_SECRET,
-      { expiresIn: env.JWT_REFRESH_EXPIRATION }
-    );
-
-    return { accessToken, refreshToken };
+  /** New session: an access token and a recorded refresh token (new family). */
+  async generateTokens(user) {
+    const { token: refreshToken } = await refreshTokens.issue(user.id);
+    return { accessToken: this.signAccessToken(user.id), refreshToken };
   }
 
   async register(userData) {
@@ -62,7 +60,7 @@ class AuthService {
 
     return {
       user: { id: user.id, email: user.email, fullName: user.full_name },
-      tokens: this.generateTokens(user),
+      tokens: await this.generateTokens(user),
     };
   }
 }

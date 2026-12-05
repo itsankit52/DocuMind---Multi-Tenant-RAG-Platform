@@ -15,6 +15,7 @@ const contextService = require('./context.service');
 const llmService = require('../llm/llm.service');
 const auditRepo = require('../repositories/audit.repository');
 const AppError = require('../utils/AppError');
+const logger = require('../observability/logger');
 
 const NO_CONTEXT_ANSWER = "I couldn't find relevant information in your organization's documents.";
 
@@ -150,7 +151,8 @@ ${contextText}`
         contextText: fullContextText,
       });
     } catch (llmErr) {
-      throw new AppError(`LLM generation service error: ${llmErr.message}`, 503);
+      logger.warn('LLM generation failed', { error: llmErr });
+      throw new AppError('The AI generation service is temporarily unavailable. Please try again.', 503);
     }
 
     // Step 6: Audit log

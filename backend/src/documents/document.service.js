@@ -11,7 +11,10 @@ const auditRepo = require('../repositories/audit.repository');
 const { withTenantTransaction } = require('../db/transaction');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
-const { isDocx } = require('./docx-signature');
+const { isDocx, declaredSizeProblem } = require('./docx-signature');
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const extensionOf = (name) => (String(name || '').includes('.') ? String(name).split('.').pop().toLowerCase() : '');
 
 function sanitizeFilename(originalName) {
   if (!originalName || typeof originalName !== 'string') {
@@ -44,15 +47,16 @@ function validateFile(file) {
     throw new AppError(`Unsupported file extension '.${ext}'. Allowed extensions: .pdf, .docx.`, 400);
   }
 
-  const allowedMimeTypes = [
-    'application/pdf',
-    'application/x-pdf',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    'application/octet-stream',
-    'application/zip',
-  ];
-  if (file.mimetype && !allowedMimeTypes.includes(file.mimetype.toLowerCase())) {
-    throw new AppError(`Unsupported MIME type '${file.mimetype}'. Allowed types: PDF, DOCX.`, 400);
+  // The declared type must be one that fits the extension (generic binary types are accepted:
+  // many browsers send them). The type stored and served later is derived from the verified
+  // extension, never taken from the client.
+  const mimeForExt = {
+    pdf: ['application/pdf', 'application/x-pdf', 'application/octet-stream'],
+    docx: [DOCX_MIME, 'application/zip', 'application/octet-stream'],
+  };
+  const declared = (file.mimetype || '').toLowerCase();
+  if (declared && !mimeForExt[ext].includes(declared)) {
+    throw new AppError(`Unsupported MIME type '${String(file.mimetype).slice(0, 100)}' for a .${ext} file. Allowed types: PDF, DOCX.`, 400);
   }
 
   // Magic bytes inspection
@@ -66,6 +70,10 @@ function validateFile(file) {
     // Must be a ZIP whose directory lists the OOXML parts of a Word document (not just "PK")
     if (!isDocx(buf)) {
       throw new AppError('Invalid DOCX file content.', 400);
+    }
+    // Decompression-bomb pre-check (central directory only; the worker verifies by inflating)
+    if (declaredSizeProblem(buf)) {
+      throw new AppError('This DOCX file expands to an unsupported size and cannot be processed.', 400);
     }
   }
 }
@@ -90,15 +98,18 @@ class DocumentService {
     const storageKey = `organizations/${orgId}/documents/${documentId}/original/${safeName}`;
     const checksum = crypto.createHash('sha256').update(file.buffer).digest('hex');
 
-    const mimeType = file.mimetype === 'application/octet-stream' || !file.mimetype
-      ? (file.originalname.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-      : file.mimetype;
+    // validateFile() matched the extension against the file's content: derive the type from it.
+    const mimeType = extensionOf(file.originalname) === 'pdf' ? 'application/pdf' : DOCX_MIME;
+    // Display name: control characters removed, length bounded (it is stored and returned).
+    const originalName = String(file.originalname).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255);
 
     // Step 1: Upload to MinIO
     await minioService.uploadObject(storageKey, file.buffer, mimeType, {
       organizationId: orgId,
       uploadedBy: userId,
-      originalName: file.originalname,
+      // Object metadata is sent as an HTTP header: ASCII-only encoding (non-Latin-1 names used
+      // to make the upload fail)
+      originalName: encodeURIComponent(originalName),
     });
 
     // Step 2: Insert into PostgreSQL with RLS and consistency rollback
@@ -110,7 +121,7 @@ class DocumentService {
           organizationId: orgId,
           uploadedBy: userId,
           filename: safeName,
-          originalName: file.originalname,
+          originalName,
           mimeType,
           fileSize: file.size,
           storageKey,
@@ -253,6 +264,21 @@ class DocumentService {
         throw new AppError('Document not found.', 404);
       }
 
+      // One active job per document: repeated clicks must not queue duplicate (re-embedding)
+      // work. A 'processing' job older than the lock timeout belongs to a dead worker and
+      // does not block (stale-job recovery settles it).
+      const { rows: active } = await client.query(
+        `SELECT 1 FROM document_processing_jobs
+          WHERE document_id = $1
+            AND (status IN ('pending', 'queued', 'retrying')
+                 OR (status = 'processing' AND updated_at > now() - make_interval(mins => $2)))
+          LIMIT 1`,
+        [documentId, env.JOB_LOCK_TIMEOUT_MINUTES || 30],
+      );
+      if (active.length > 0) {
+        throw new AppError('This document is already being processed. Try again when it has finished.', 409);
+      }
+
       const jobId = uuidv7();
       const job = await jobRepo.createJob(client, {
         id: jobId,
@@ -380,13 +406,18 @@ class DocumentService {
       throw new AppError('Filename is required for update.', 400);
     }
 
-    const safeName = sanitizeFilename(filename.trim());
+    let safeName = sanitizeFilename(filename.trim());
 
     return await withTenantTransaction(orgId, async (client) => {
       const doc = await docRepo.findById(client, documentId);
       if (!doc) {
         throw new AppError('Document not found.', 404);
       }
+
+      // A rename never changes the file type: the extension decides how the document is
+      // processed. "report" or "report.txt" for a PDF becomes "report.pdf" / "report.txt.pdf".
+      const currentExt = extensionOf(doc.filename);
+      if (currentExt && extensionOf(safeName) !== currentExt) safeName = `${safeName}.${currentExt}`;
 
       const updated = await docRepo.updateMetadata(client, documentId, { filename: safeName });
 

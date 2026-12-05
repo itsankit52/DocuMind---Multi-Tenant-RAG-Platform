@@ -91,8 +91,29 @@ async function runChecks(checks, timeoutMs) {
   return Object.fromEntries(entries);
 }
 
-function createHealthRouter({ checks = DEFAULT_CHECKS, timeoutMs = env.HEALTH_CHECK_TIMEOUT_MS } = {}) {
+// /health/ready is public (Render's health check needs it). Each run touches Postgres, B2 (a
+// billed API call), Qdrant and RabbitMQ, so results are shared: concurrent requests wait for one
+// run, and a finished run is reused for READY_CACHE_MS. Anonymous floods can no longer fan out
+// into dependency calls.
+const READY_CACHE_MS = 5000;
+
+function createHealthRouter({
+  checks = DEFAULT_CHECKS,
+  timeoutMs = env.HEALTH_CHECK_TIMEOUT_MS,
+  cacheMs = checks === DEFAULT_CHECKS ? READY_CACHE_MS : 0,
+} = {}) {
   const router = express.Router();
+  let inflight = null;
+  let cached = null; // { results, at }
+  const readyResults = () => {
+    if (cached && Date.now() - cached.at < cacheMs) return Promise.resolve(cached.results);
+    if (!inflight) {
+      inflight = runChecks(checks, timeoutMs)
+        .then((results) => { cached = { results, at: Date.now() }; return results; })
+        .finally(() => { inflight = null; });
+    }
+    return inflight;
+  };
 
   // Step 4 contract — kept byte-for-byte compatible.
   router.get('/', (req, res) => {
@@ -113,7 +134,7 @@ function createHealthRouter({ checks = DEFAULT_CHECKS, timeoutMs = env.HEALTH_CH
   });
 
   router.get('/ready', async (req, res) => {
-    const results = await runChecks(checks, timeoutMs);
+    const results = await readyResults();
     const requiredDown = Object.values(results).some(r => r.required && r.status === 'down');
     const optionalDown = Object.values(results).some(r => !r.required && r.status === 'down');
     const status = requiredDown ? 'not_ready' : optionalDown ? 'degraded' : 'ready';
@@ -123,4 +144,4 @@ function createHealthRouter({ checks = DEFAULT_CHECKS, timeoutMs = env.HEALTH_CH
   return router;
 }
 
-module.exports = { createHealthRouter, runChecks, withTimeout, DEFAULT_CHECKS };
+module.exports = { createHealthRouter, runChecks, withTimeout, DEFAULT_CHECKS, READY_CACHE_MS };

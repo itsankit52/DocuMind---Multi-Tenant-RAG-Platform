@@ -529,6 +529,11 @@ describe('Step 6 — Document Processing Pipeline & Worker Tests', () => {
         .attach('file', samplePdf, 'reprocess-test.pdf');
       const doc = uploadRes.body.data.document;
 
+      // While the upload's job is still queued, a second job is refused (no duplicate work)
+      const whileQueued = await requestWithAuth(adminAToken, orgAId).post(`/api/documents/${doc.id}/reprocess`);
+      expect(whileQueued.status).toBe(409);
+
+      await pool.query("UPDATE document_processing_jobs SET status = 'failed' WHERE document_id = $1", [doc.id]);
       const reprocessRes = await requestWithAuth(adminAToken, orgAId)
         .post(`/api/documents/${doc.id}/reprocess`);
 

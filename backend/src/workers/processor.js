@@ -187,13 +187,19 @@ class DocumentProcessor {
         recordStage('download', stageStart);
         stageStart = process.hrtime.bigint();
 
-        // Extract text based on MIME type or extension
+        // Extract text by the stored type, which upload derived from the content-verified
+        // extension; a later rename cannot change it. The filename is only a fallback for
+        // rows stored with a generic type.
         const ext = (doc.filename || '').split('.').pop().toLowerCase();
+        const mime = String(doc.mime_type || '').toLowerCase();
+        const kind = ['application/pdf', 'application/x-pdf'].includes(mime) ? 'pdf'
+          : (mime.includes('wordprocessingml') || mime === 'application/zip') ? 'docx'
+            : ext;
         let extractedData;
 
-        if (ext === 'pdf' || doc.mime_type === 'application/pdf') {
+        if (kind === 'pdf') {
           extractedData = await extractPdfText(buffer);
-        } else if (ext === 'docx' || doc.mime_type.includes('wordprocessingml') || doc.mime_type === 'application/zip') {
+        } else if (kind === 'docx') {
           extractedData = await extractDocxText(buffer);
         } else {
           throw new Error(`Unsupported document extension '.${ext}' for text extraction.`);
@@ -342,7 +348,8 @@ class DocumentProcessor {
         procErr.message.includes('not found') ||
         procErr.message.includes('Unsupported document') ||
         procErr.message.includes('no extractable text') ||
-        procErr.message.includes('exceeded maximum allowed limit');
+        procErr.message.includes('exceeded maximum allowed limit') ||
+        procErr.message.includes('exceeded maximum chunk limit'); // same input → same result
 
       if (!isPermanent && currentAttempt < maxAttempts) {
         // Transient error -> retry with exponential backoff

@@ -15,7 +15,11 @@ async function authMiddleware(req, res, next) {
   }
 
   try {
-    const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET);
+    // Fixed algorithm. Access tokens carry typ 'access' (older ones, valid for at most 15 minutes
+    // after deploy, carry none); a refresh token is never accepted here.
+    const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+    if (decoded.typ !== undefined && decoded.typ !== 'access') throw new Error('wrong token type');
+    if (typeof decoded.userId !== 'string') throw new Error('malformed token');
     const user = await userRepo.findById(decoded.userId);
 
     if (!user || user.status !== 'active') {
