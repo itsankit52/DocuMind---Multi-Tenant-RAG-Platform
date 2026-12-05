@@ -7,6 +7,7 @@
 
 import { useState } from 'react';
 import { authApi } from '../api/endpoints';
+import { sessionNotKeptMessage } from '../api/client';
 
 export function GoogleLogo() {
   return (
@@ -55,4 +56,8 @@ const ERROR_MESSAGES = {
   already_linked: 'A Google account is already linked to your DocuMind account.',
 };
 export const GENERIC_GOOGLE_ERROR = 'Google sign-in failed. Please try again.';
-export const googleErrorMessage = (code) => ERROR_MESSAGES[code] || GENERIC_GOOGLE_ERROR;
+// 'session_missing': Google reported success and the callback set the session, but /auth/me
+// on return still had none — the browser blocked or did not send the session cookie.
+export const googleErrorMessage = (code) => (code === 'session_missing'
+  ? sessionNotKeptMessage()
+  : ERROR_MESSAGES[code] || GENERIC_GOOGLE_ERROR);

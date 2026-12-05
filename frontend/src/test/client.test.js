@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { http, normalizeError, setActiveOrganizationId, setSessionExpiredHandler, toApiError } from '../api/client';
+import { ApiError, SESSION_NOT_KEPT, crossSiteApiHost, http, normalizeError, sessionNotKeptError, sessionNotKeptMessage, setActiveOrganizationId, setSessionExpiredHandler, toApiError } from '../api/client';
 
 /** Route axios requests to a stub instead of the network. */
 function stubAdapter(handler) {
@@ -85,5 +85,32 @@ describe('HTTP client', () => {
     expect(toApiError(502).message).toMatch(/server/);
     expect(toApiError(0).message).toMatch(/reach the server/);
     expect(normalizeError(new TypeError('Network Error')).status).toBe(0);
+  });
+});
+
+describe('Blocked session cookie message (temporary cross-site fallback)', () => {
+  const PAGE = 'https://documind52.onrender.com/login';
+
+  it('detects an API on another host, and none when the API is same-origin', () => {
+    expect(crossSiteApiHost('https://documind-api-lkeg.onrender.com/api', PAGE)).toBe('documind-api-lkeg.onrender.com');
+    expect(crossSiteApiHost('/api', PAGE)).toBeNull();
+    expect(crossSiteApiHost('https://documind52.onrender.com/api', PAGE)).toBeNull();
+    expect(crossSiteApiHost('::not a url::', 'not a url either')).toBeNull();
+  });
+
+  it('names the API host only when it is cross-site, and never includes tokens', () => {
+    const cross = sessionNotKeptMessage('documind-api-lkeg.onrender.com');
+    expect(cross).toMatch(/blocked the sign-in cookie/);
+    expect(cross).toContain('Allow cookies for documind-api-lkeg.onrender.com');
+    const same = sessionNotKeptMessage(null);
+    expect(same).toMatch(/could not be kept/);
+    expect(same).not.toMatch(/third-party/);
+  });
+
+  it('is a distinct error code, so it can never be confused with invalid credentials', () => {
+    const err = sessionNotKeptError();
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.code).toBe(SESSION_NOT_KEPT);
+    expect(err.status).not.toBe(401);
   });
 });

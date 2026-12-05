@@ -59,6 +59,37 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The server accepted a sign-in but the very next /auth/me still had no session: the browser
+ * did not keep or send the session cookie. When the API is on another site (the frontend and
+ * API on separate *.onrender.com hosts), that is third-party cookie blocking (Safari, Brave,
+ * private windows, strict tracking protection). Only raised right after a successful sign-in,
+ * never for an ordinary signed-out visit.
+ */
+export const SESSION_NOT_KEPT = 'SESSION_NOT_KEPT';
+
+/** Host of the API when it is on a different host than this page, else null. */
+export function crossSiteApiHost(base = API_BASE_URL, pageUrl = globalThis.location?.href) {
+  try {
+    const api = new URL(base, pageUrl);
+    return api.host !== new URL(pageUrl).host ? api.host : null;
+  } catch {
+    return null;
+  }
+}
+
+export function sessionNotKeptMessage(apiHost = crossSiteApiHost()) {
+  return apiHost
+    ? `You were signed in, but your browser blocked the sign-in cookie, so the session could not be kept. `
+      + `This happens in browsers that block third-party cookies (for example Safari, Brave or private windows). `
+      + `Allow cookies for ${apiHost} in your browser settings, or use another browser, then sign in again.`
+    : 'You were signed in, but the session could not be kept. Check that cookies are enabled, then sign in again.';
+}
+
+export function sessionNotKeptError() {
+  return new ApiError(0, sessionNotKeptMessage(), SESSION_NOT_KEPT);
+}
+
 // Stable machine-readable codes the backend may add (e.g. ALREADY_ORGANIZATION_MEMBER).
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
 

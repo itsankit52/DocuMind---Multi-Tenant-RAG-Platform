@@ -9,7 +9,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { authApi, organizationApi } from '../api/endpoints';
-import { setActiveOrganizationId, setSessionExpiredHandler } from '../api/client';
+import { sessionNotKeptError, setActiveOrganizationId, setSessionExpiredHandler } from '../api/client';
 
 const AuthContext = createContext(null);
 const ORG_PREF_KEY = 'documind.activeOrganization'; // non-secret UI preference only
@@ -50,9 +50,23 @@ export function AuthProvider({ children }) {
     setActiveOrgId(null);
   }, []);
 
-  const refreshUser = useCallback(async () => {
+  // Start-up and the Google completion page both load the session when the app opens; with
+  // { shared: true } they reuse an /auth/me already in flight instead of sending a second one.
+  // Every other caller (after login, registration, a role change...) always sends a fresh
+  // request, so it can never receive an answer that predates its own change.
+  const inflightMe = useRef(null);
+  const loadMe = useCallback((shared) => {
+    if (shared && inflightMe.current) return inflightMe.current;
+    const request = authApi.me().finally(() => {
+      if (inflightMe.current === request) inflightMe.current = null;
+    });
+    inflightMe.current = request;
+    return request;
+  }, []);
+
+  const refreshUser = useCallback(async ({ shared = false } = {}) => {
     try {
-      const result = await authApi.me();
+      const result = await loadMe(shared);
       if (!mounted.current) return null;
       const orgs = result?.organizations || [];
       hadUser.current = !!result?.user;
@@ -73,7 +87,7 @@ export function AuthProvider({ children }) {
       if (err.status && err.status !== 401) throw err;
       return null;
     }
-  }, [applyOrganization, clearSession]);
+  }, [applyOrganization, clearSession, loadMe]);
 
   useEffect(() => {
     mounted.current = true;
@@ -82,7 +96,7 @@ export function AuthProvider({ children }) {
       clearSession();
       if (expired) setSessionExpired(true);
     });
-    refreshUser()
+    refreshUser({ shared: true })
       .catch(() => {})
       .finally(() => { if (mounted.current) setLoading(false); });
     return () => {
@@ -91,16 +105,25 @@ export function AuthProvider({ children }) {
     };
   }, [refreshUser, clearSession]);
 
+  // Called only after the server ACCEPTED the credentials. If /auth/me still has no session
+  // at that point, the browser dropped the session cookie (third-party cookie blocking):
+  // report that instead of silently staying on the sign-in page. An ordinary signed-out
+  // visit never reaches this check.
+  const loadSessionAfterSignIn = useCallback(async () => {
+    const result = await refreshUser();
+    if (!result?.user) throw sessionNotKeptError();
+  }, [refreshUser]);
+
   const login = useCallback(async (email, password) => {
     await authApi.login({ email, password });
-    await refreshUser();
-  }, [refreshUser]);
+    await loadSessionAfterSignIn();
+  }, [loadSessionAfterSignIn]);
 
   const register = useCallback(async ({ email, password, fullName }) => {
     await authApi.register({ email, password, fullName: fullName || undefined });
     await authApi.login({ email, password });
-    await refreshUser();
-  }, [refreshUser]);
+    await loadSessionAfterSignIn();
+  }, [loadSessionAfterSignIn]);
 
   const logout = useCallback(async () => {
     try { await authApi.logout(); } catch { /* clear local state regardless */ }

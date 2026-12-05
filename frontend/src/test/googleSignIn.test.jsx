@@ -74,6 +74,13 @@ describe('Google completion page', () => {
     expect(authApi.me).toHaveBeenCalled();
   });
 
+  it('loads the session with a single /auth/me (start-up and the completion page share it)', async () => {
+    mockSignedIn();
+    renderWithLocation('/auth/google/complete?status=signed_in');
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/$/));
+    expect(authApi.me).toHaveBeenCalledTimes(1);
+  });
+
   it('a new Google user without an organization goes to onboarding (no automatic join)', async () => {
     authApi.me.mockResolvedValue({ user: USER, organizations: [] });
     renderWithLocation('/auth/google/complete?status=signed_up');
@@ -95,10 +102,17 @@ describe('Google completion page', () => {
     expect(screen.getByTestId('location')).toHaveTextContent(/^\/auth\/google\/complete$/);
   });
 
-  it('reports a failure when no session was created', async () => {
+  it('Google succeeded but the browser kept no session: explains the blocked cookie', async () => {
     signedOut();
     renderWithLocation('/auth/google/complete?status=signed_in');
-    expect(await screen.findByRole('alert')).toHaveTextContent('Google sign-in failed. Please try again.');
+    expect(await screen.findByRole('alert')).toHaveTextContent('the session could not be kept');
+    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login');
+  });
+
+  it('a Google error code is never reported as a cookie problem', async () => {
+    signedOut();
+    renderWithLocation('/auth/google/complete?error=invalid_state');
+    expect(await screen.findByRole('alert')).not.toHaveTextContent('could not be kept');
   });
 });
 

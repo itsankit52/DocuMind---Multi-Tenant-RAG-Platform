@@ -65,6 +65,53 @@ describe("Authentication", () => {
     ).toBe(false);
   });
 
+  it("login accepted but no session kept (cookie blocked) explains it and stays on login", async () => {
+    authApi.me.mockRejectedValue(unauthorized()); // start-up AND post-login /me: no session
+    authApi.login.mockResolvedValue({ user: USER });
+    renderApp("/login");
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "Password123!");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the session could not be kept");
+    expect(screen.queryByText("Invalid email or password.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeEnabled();
+    expect(screen.queryByRole("heading", { name: "Dashboard" })).not.toBeInTheDocument();
+  });
+
+  it("an ordinary signed-out visit shows no cookie warning", async () => {
+    authApi.me.mockRejectedValue(unauthorized());
+    renderApp("/login");
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByText(/could not be kept/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("wrong credentials are still reported as such, never as a cookie problem", async () => {
+    authApi.me.mockRejectedValue(unauthorized());
+    authApi.login.mockRejectedValue(unauthorized());
+    renderApp("/login");
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "wrong-password");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Invalid email or password.")).toBeInTheDocument();
+    expect(screen.queryByText(/could not be kept/)).not.toBeInTheDocument();
+  });
+
+  it("registration accepted but no session kept explains the blocked cookie", async () => {
+    authApi.me.mockRejectedValue(unauthorized());
+    authApi.register.mockResolvedValue({ user: USER });
+    authApi.login.mockResolvedValue({ user: USER });
+    renderApp("/register");
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText("Email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "Password123!");
+    await user.type(screen.getByLabelText("Confirm password"), "Password123!");
+    await user.click(screen.getByRole("button", { name: /create account/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the session could not be kept");
+  });
+
   it("login failure shows a safe message and stays on the login page", async () => {
     authApi.me.mockRejectedValue(unauthorized());
     authApi.login.mockRejectedValue(

@@ -36,7 +36,9 @@ export function GoogleCompletePage() {
     if (result.error || !result.status) return;
 
     (async () => {
-      const me = await refreshUser().catch(() => null);
+      // The callback set the session before this page loaded, so the start-up /auth/me (if still
+      // in flight) already carries it: share that request instead of sending a second one.
+      const me = await refreshUser({ shared: true }).catch(() => null);
       if (!me?.user) return setFailure('session_missing');
       if (result.status === 'linked') {
         navigate('/settings/account', { replace: true, state: { notice: 'Your Google account is now linked.' } });
