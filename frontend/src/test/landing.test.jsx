@@ -96,3 +96,20 @@ describe('Landing page', () => {
     expect(await screen.findByRole('heading', { name: 'Sign in to continue' })).toBeInTheDocument();
   });
 });
+
+describe('Landing preview text renderer', () => {
+  // The landing page renders its sample answers with a static renderer instead of react-markdown so it
+  // does not download the markdown chunk. Its markup must stay identical to what the app renders.
+  it('produces the same markup as MessageContent for every sample answer', async () => {
+    const { MessageContent } = await import('../components/MessageContent');
+    const { PreviewMarkdown } = await import('../components/landing/AppPreview');
+    const { ANSWER } = await import('../components/landing/AnswersSection');
+    const { MESSAGES } = await import('../components/landing/HeroSection');
+    const html = (el) => render(el).container.innerHTML.replace(/>\s+</g, '><');
+    const samples = [ANSWER, ...MESSAGES].filter(m => m.role === 'assistant').map(m => m.content);
+    expect(samples.length).toBeGreaterThanOrEqual(2);
+    for (const text of samples) {
+      expect(html(<PreviewMarkdown text={text} />)).toBe(html(<MessageContent text={text} />));
+    }
+  });
+});

@@ -1,6 +1,6 @@
 /**
  * Product demonstration: one question and answer rendered with the real chat components
- * (PreviewMessage → MessageContent + CitationList), annotated with what each part is.
+ * (PreviewMessage → PreviewMarkdown + CitationList), annotated with what each part is.
  * The citation fields are the ones the app really shows: document, page or section, match %.
  */
 
@@ -8,7 +8,7 @@ import { PreviewFrame, PreviewMessage } from './AppPreview';
 import { Section, SectionHeader } from './LandingPrimitives';
 
 const QUESTION = { role: 'user', content: 'What is our company’s document retention policy?', createdAt: '2026-11-27T09:41:00Z' };
-const ANSWER = {
+export const ANSWER = {
   role: 'assistant',
   createdAt: '2026-11-27T09:41:00Z',
   content: 'Records are kept for a fixed period based on their category:\n\n- **Financial records** (invoices, ledgers, tax filings): 7 years\n- **Employee records**: 6 years after employment ends\n- **Contracts**: 6 years after they expire\n\nRecords under a **legal hold** must not be deleted until Legal releases the hold, even after the retention period has passed.',

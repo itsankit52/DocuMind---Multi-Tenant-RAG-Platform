@@ -22,7 +22,7 @@ const CONVERSATIONS = [
   },
 ];
 
-const MESSAGES = [
+export const MESSAGES = [
   {
     role: "user",
     content: "Which vendors need a security review before onboarding?",

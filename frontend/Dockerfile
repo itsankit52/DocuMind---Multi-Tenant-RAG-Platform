@@ -3,7 +3,8 @@
 # The public edge proxy (deploy/nginx) routes "/" here and "/api" to the API — this image
 # never proxies API traffic and knows nothing about internal services.
 
-FROM node:24-alpine AS build
+# Build stage only (the output is static files served by Nginx). Same pinned Node as the backend.
+FROM node:24.23.0-alpine3.25 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund

@@ -33,7 +33,13 @@ const expectHealthy = (result) => {
  * Default dependency checks. Required ones gate readiness; Redis, RabbitMQ and Cloudflare Workers AI are optional (the rate limiter
  * fails open; chat/RAG report their own 503) -> "degraded".
  * Modules are loaded lazily so importing this file never opens connections.
+ *
+ * successCacheMs: a successful result of that check is reused for this long (failures never are,
+ * beyond the router's short READY_CACHE_MS). Used for the remote services Render's ~4 s health
+ * checks would otherwise call ~10,000 times a day each (B2 HeadBucket, Qdrant).
  */
+const EXTERNAL_SUCCESS_CACHE_MS = 60000;
+
 const DEFAULT_CHECKS = {
   postgres: { required: true, run: () => require('../db').pool.query('SELECT 1') },
   redis: {
@@ -51,12 +57,13 @@ const DEFAULT_CHECKS = {
   rabbitmq: { required: false, run: () => require('../queue/rabbitmq.service').connect() },
   minio: {
     required: true,
+    successCacheMs: EXTERNAL_SUCCESS_CACHE_MS,
     run: async () => {
       const minio = require('../storage/minio.service');
       if (!(await minio.client.bucketExists(minio.defaultBucket))) throw new Error('bucket missing');
     },
   },
-  qdrant: { required: true, run: async () => expectHealthy(await require('../vector/qdrant.service').healthCheck()) },
+  qdrant: { required: true, successCacheMs: EXTERNAL_SUCCESS_CACHE_MS, run: async () => expectHealthy(await require('../vector/qdrant.service').healthCheck()) },
   // Optional: a Workers AI outage degrades chat/RAG/processing (they report their own errors) but
   // must not take the whole API out of rotation — auth, documents and history keep working.
   // Lightweight: verifies token + model availability via the models/search metadata endpoint
@@ -71,8 +78,16 @@ const DEFAULT_CHECKS = {
   },
 };
 
-async function runChecks(checks, timeoutMs) {
+/**
+ * @param {Map} [successes] per-router memo of recent successful runs ({ at, latencyMs }) for checks
+ *   with successCacheMs; a reused success makes no dependency call and records no metric.
+ */
+async function runChecks(checks, timeoutMs, successes = null) {
   const entries = await Promise.all(Object.entries(checks).map(async ([name, check]) => {
+    const prior = successes && check.successCacheMs ? successes.get(name) : null;
+    if (prior && Date.now() - prior.at < check.successCacheMs) {
+      return [name, { status: 'up', required: check.required, latencyMs: prior.latencyMs }];
+    }
     const start = Date.now();
     let up = true;
     try {
@@ -82,6 +97,10 @@ async function runChecks(checks, timeoutMs) {
       logger.warn('Readiness check failed', { dependency: name, error: err });
     }
     const latencyMs = Date.now() - start;
+    if (successes && check.successCacheMs) {
+      if (up) successes.set(name, { at: Date.now(), latencyMs });
+      else successes.delete(name);
+    }
     safe(() => {
       m.dependencyUp.set({ dependency: name }, up ? 1 : 0);
       m.dependencyCheckDuration.observe({ dependency: name }, latencyMs / 1000);
@@ -93,8 +112,9 @@ async function runChecks(checks, timeoutMs) {
 
 // /health/ready is public (Render's health check needs it). Each run touches Postgres, B2 (a
 // billed API call), Qdrant and RabbitMQ, so results are shared: concurrent requests wait for one
-// run, and a finished run is reused for READY_CACHE_MS. Anonymous floods can no longer fan out
-// into dependency calls.
+// run, and a finished run (failures included) is reused for READY_CACHE_MS. Anonymous floods can
+// no longer fan out into dependency calls. Checks with successCacheMs additionally reuse a success
+// for longer; a failure is re-checked after READY_CACHE_MS.
 const READY_CACHE_MS = 5000;
 
 function createHealthRouter({
@@ -105,10 +125,11 @@ function createHealthRouter({
   const router = express.Router();
   let inflight = null;
   let cached = null; // { results, at }
+  const successes = new Map();
   const readyResults = () => {
     if (cached && Date.now() - cached.at < cacheMs) return Promise.resolve(cached.results);
     if (!inflight) {
-      inflight = runChecks(checks, timeoutMs)
+      inflight = runChecks(checks, timeoutMs, successes)
         .then((results) => { cached = { results, at: Date.now() }; return results; })
         .finally(() => { inflight = null; });
     }
@@ -144,4 +165,4 @@ function createHealthRouter({
   return router;
 }
 
-module.exports = { createHealthRouter, runChecks, withTimeout, DEFAULT_CHECKS, READY_CACHE_MS };
+module.exports = { createHealthRouter, runChecks, withTimeout, DEFAULT_CHECKS, READY_CACHE_MS, EXTERNAL_SUCCESS_CACHE_MS };

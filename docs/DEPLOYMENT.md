@@ -85,7 +85,7 @@ IMAGE_TAG=v1.4.0 docker compose -f docker-compose.prod.yml --env-file .env.produ
 
 | Image | Dockerfile | Contents |
 |---|---|---|
-| `documind-api` | `backend/Dockerfile` target `api` | Node 24 alpine, `npm ci --omit=dev`, tini (PID 1), user `node`, healthcheck `/health/ready` |
+| `documind-api` | `backend/Dockerfile` target `api` | Node 24.23.0 alpine3.25 (pinned tag), `npm ci --omit=dev`, tini (PID 1), user `node`, healthcheck `/health/ready` |
 | `documind-worker` | `backend/Dockerfile` target `worker` | same base; healthcheck is the worker's `/health/ready` on :9464 |
 | `documind-frontend` | `frontend/Dockerfile` | Vite build → nginx 1.27 alpine running as `nginx` on :8080 |
 
@@ -408,7 +408,7 @@ After every deploy:
 ```bash
 node scripts/prod-smoke-test.mjs https://documind.example.com
 # or from inside the Docker network (bypasses host port-forwarding):
-docker run --rm --network documind-prod_edge -v "$PWD:/repo:ro" node:24-alpine \
+docker run --rm --network documind-prod_edge -v "$PWD:/repo:ro" node:24.23.0-alpine3.25 \
   node /repo/scripts/prod-smoke-test.mjs http://nginx
 ```
 

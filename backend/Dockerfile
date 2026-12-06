@@ -4,13 +4,21 @@
 #   docker build --target worker -t documind-worker backend/
 # The migration runner (migrate.js) ships in the same image and is invoked as a one-off command.
 
-ARG NODE_VERSION=24-alpine
+# Pinned instead of the floating 24-alpine tag: Node 24.23.0 bundles undici 7.30.2, which includes
+# every undici advisory fix (7.30.1+) relevant to the built-in fetch. Keep in step with
+# Dockerfile.api and frontend/Dockerfile. Digest when pinned:
+# sha256:c20202e30389495313c0525dea9595a486ff2b09dda6bdf40bf95706e2498a54
+ARG NODE_VERSION=24.23.0-alpine3.25
 
 # ── deps: production dependencies only, from the lockfile ───────────────────────
 FROM node:${NODE_VERSION} AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force
+# --omit=optional: the only optional dependencies are pdfjs-dist's canvas (never installs on Alpine;
+# its install script pulls in a vulnerable tar) and path2d-polyfill (used only together with canvas),
+# and pg's pg-cloudflare (Cloudflare Workers runtime only). Text extraction, Postgres, MinIO and Qdrant
+# were verified without them. Revisit if a dependency ever ships platform binaries as optionals.
+RUN npm ci --omit=dev --omit=optional --no-audit --no-fund && npm cache clean --force
 
 # ── runtime base: minimal, non-root, tini as PID 1 for signal forwarding ────────
 FROM node:${NODE_VERSION} AS runtime

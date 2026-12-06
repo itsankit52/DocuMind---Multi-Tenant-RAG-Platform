@@ -1,13 +1,12 @@
 /**
  * Product previews for the landing page, built from the REAL application UI: the app's own CSS
  * classes (app-shell, sidebar, chat-page, message, table, …) and its own components
- * (MessageContent, CitationList, StatusBadge, format helpers), filled with clearly labelled
+ * (CitationList, StatusBadge, format helpers), filled with clearly labelled
  * sample content. They mirror Layout.jsx, ChatPage.jsx, ConversationSidebar.jsx and
  * DocumentsPage.jsx, but are static: wrapped in `inert` + aria-hidden (a picture of the product,
  * described by the surrounding figcaption) and pinned to the app's light theme (.lp-app).
  */
 
-import { MessageContent } from '../MessageContent';
 import { CitationList } from '../CitationList';
 import { StatusBadge } from '../Feedback';
 import { Icon, LogoMark } from '../Icon';
@@ -71,6 +70,33 @@ function AppShell({ active, height, children }) {
   );
 }
 
+/**
+ * Static stand-in for MessageContent (react-markdown), so the landing page does not download the
+ * markdown renderer. Handles only what the sample answers use — paragraphs, "- " bullet lists and
+ * **bold** — and produces the same markup (div.markdown > p / ul > li, strong). React elements only,
+ * no HTML injection; the input is the hard-coded sample text in this folder, never user or model text.
+ */
+function renderInline(text) {
+  return text.split(/(\*\*[^*]+\*\*)/).map((part, i) => (
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? <strong key={i}>{part.slice(2, -2)}</strong> : part
+  ));
+}
+
+export function PreviewMarkdown({ text }) {
+  const blocks = (text || '').split(/\n{2,}/).map(b => b.trim()).filter(Boolean);
+  return (
+    <div className="markdown">
+      {blocks.map((block, i) => {
+        const lines = block.split('\n');
+        if (lines.every(l => l.startsWith('- '))) {
+          return <ul key={i}>{lines.map((l, j) => <li key={j}>{renderInline(l.slice(2))}</li>)}</ul>;
+        }
+        return <p key={i}>{renderInline(lines.join(' '))}</p>;
+      })}
+    </div>
+  );
+}
+
 /** One chat message, as ChatPage.jsx renders a completed message. */
 export function PreviewMessage({ role, content, citations, createdAt }) {
   const isUser = role === 'user';
@@ -78,7 +104,7 @@ export function PreviewMessage({ role, content, citations, createdAt }) {
     <article className={`message ${isUser ? 'message-user' : 'message-assistant'}`}>
       {!isUser && <span className="message-author"><LogoMark size={20} /> DocuAI</span>}
       <div className="message-bubble">
-        {isUser ? <p className="message-text">{content}</p> : <MessageContent text={content} />}
+        {isUser ? <p className="message-text">{content}</p> : <PreviewMarkdown text={content} />}
         {!isUser && <CitationList citations={citations} />}
       </div>
       <div className="message-meta"><time dateTime={createdAt}>{formatTime(createdAt)}</time></div>

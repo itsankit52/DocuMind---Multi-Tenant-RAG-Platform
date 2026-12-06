@@ -12,6 +12,7 @@ initMetrics({ service: 'documind-worker' });
 const DocumentWorker = require('./workers/document.worker');
 const rabbitmqService = require('./queue/rabbitmq.service');
 const { pool } = require('./db');
+const qdrantService = require('./vector/qdrant.service');
 const { createWorkerServer } = require('./observability/worker-server');
 const { startOutboxRelay } = require('./queue/outbox.relay');
 const { startJobRecovery } = require('./workers/job-recovery');
@@ -93,6 +94,7 @@ async function shutdown(signal) {
   try {
     await worker.stop({ drainTimeoutMs: env.SHUTDOWN_TIMEOUT_MS });
     await pool.end();
+    await qdrantService.close().catch(() => {});
     observabilityServer.close();
     logger.info('Worker stopped cleanly');
     process.exit(0);

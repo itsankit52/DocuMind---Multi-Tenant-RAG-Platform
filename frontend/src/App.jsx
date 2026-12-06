@@ -4,9 +4,6 @@ import { AuthProvider } from './context/AuthContext';
 import { ProtectedRoute, PublicOnlyRoute, RequireRole } from './components/ProtectedRoute';
 import { Layout } from './components/Layout';
 import { LoginPage, OnboardingPage, RegisterPage } from './pages/AuthPages';
-import { DashboardPage } from './pages/DashboardPage';
-import { DocumentsPage } from './pages/DocumentsPage';
-import { ChatPage } from './pages/ChatPage';
 import { EmptyState, FullPageLoader, LazyLoadBoundary, Spinner } from './components/Feedback';
 
 // Loaded on demand: only invitees open /invite, and only admins reach /settings/members
@@ -19,6 +16,15 @@ const MembersPage = lazy(() => import('./pages/MembersPage').then(m => ({ defaul
 const InvitationsPage = lazy(() => import('./pages/InvitationsPage').then(m => ({ default: m.InvitationsPage })));
 const DocumentDetailsPage = lazy(() => import('./pages/DocumentDetailsPage').then(m => ({ default: m.DocumentDetailsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
+// The signed-in app pages (Chat pulls in the markdown renderer) are kept out of the first bundle so
+// the landing and login pages load less JavaScript. Route guards still run before these chunks load.
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
+const DocumentsPage = lazy(() => import('./pages/DocumentsPage').then(m => ({ default: m.DocumentsPage })));
+const ChatPage = lazy(() => import('./pages/ChatPage').then(m => ({ default: m.ChatPage })));
+
+// /chat and /chat/:conversationId render the same element tree, so moving between them keeps the
+// page mounted exactly as before.
+const chatRoute = <LazyLoadBoundary><Suspense fallback={<Spinner label="Loading chat…" />}><ChatPage /></Suspense></LazyLoadBoundary>;
 
 export function AppRoutes() {
   return (
@@ -38,12 +44,12 @@ export function AppRoutes() {
       {/* "/": landing page when signed out, dashboard when signed in */}
       <Route element={<ProtectedRoute signedOutHome={<LazyLoadBoundary><Suspense fallback={<FullPageLoader />}><LandingPage /></Suspense></LazyLoadBoundary>} />}>
         <Route element={<Layout />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="/documents" element={<DocumentsPage />} />
+          <Route index element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading dashboard…" />}><DashboardPage /></Suspense></LazyLoadBoundary>} />
+          <Route path="/documents" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading documents…" />}><DocumentsPage /></Suspense></LazyLoadBoundary>} />
           <Route path="/documents/:documentId" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading document…" />}><DocumentDetailsPage /></Suspense></LazyLoadBoundary>} />
           <Route path="/settings" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading settings…" />}><SettingsPage /></Suspense></LazyLoadBoundary>} />
-          <Route path="/chat" element={<ChatPage />} />
-          <Route path="/chat/:conversationId" element={<ChatPage />} />
+          <Route path="/chat" element={chatRoute} />
+          <Route path="/chat/:conversationId" element={chatRoute} />
           <Route element={<RequireRole roles={['admin']} />}>
             <Route path="/settings/members" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading members…" />}><MembersPage /></Suspense></LazyLoadBoundary>} />
             <Route path="/settings/invitations" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading invitations…" />}><InvitationsPage /></Suspense></LazyLoadBoundary>} />

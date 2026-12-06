@@ -85,6 +85,68 @@ describe('Health endpoints', () => {
   });
 });
 
+describe('Readiness success cache (B2 / Qdrant)', () => {
+  const { DEFAULT_CHECKS, READY_CACHE_MS, EXTERNAL_SUCCESS_CACHE_MS } = require('../../src/observability/health');
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const counted = (successCacheMs, outcome = () => true) => {
+    const c = { runs: 0, required: true, successCacheMs };
+    c.run = async () => { c.runs += 1; if (!outcome()) throw new Error('down'); };
+    return c;
+  };
+
+  test('only B2 and Qdrant reuse successes for 60 s; core checks and failures stay at 5 s', () => {
+    expect(READY_CACHE_MS).toBe(5000);
+    expect(EXTERNAL_SUCCESS_CACHE_MS).toBe(60000);
+    expect(DEFAULT_CHECKS.minio.successCacheMs).toBe(60000);
+    expect(DEFAULT_CHECKS.qdrant.successCacheMs).toBe(60000);
+    for (const name of ['postgres', 'redis', 'rabbitmq', 'cloudflare_ai']) expect(DEFAULT_CHECKS[name].successCacheMs).toBeUndefined();
+    expect(DEFAULT_CHECKS.minio.required).toBe(true);
+    expect(DEFAULT_CHECKS.qdrant.required).toBe(true);
+  });
+
+  test('a cached success skips the dependency call; other checks still run every probe', async () => {
+    const ext = counted(60000);
+    const core = counted(undefined);
+    const probe = healthApp({ ext, core });
+    for (let i = 0; i < 3; i += 1) {
+      const res = await probe.get('/health/ready');
+      expect(res.status).toBe(200);
+      expect(res.body.checks.ext.status).toBe('up');
+    }
+    expect(ext.runs).toBe(1);
+    expect(core.runs).toBe(3);
+  });
+
+  test('a failure is never reused: it is re-checked on the next probe', async () => {
+    const ext = counted(60000, () => false);
+    const probe = healthApp({ ext });
+    expect((await probe.get('/health/ready')).status).toBe(503);
+    expect((await probe.get('/health/ready')).status).toBe(503);
+    expect(ext.runs).toBe(2);
+  });
+
+  test('recovery is seen immediately and an expired success is re-checked', async () => {
+    let healthy = false;
+    const ext = counted(150, () => healthy);
+    const probe = healthApp({ ext });
+    expect((await probe.get('/health/ready')).status).toBe(503);
+    healthy = true;
+    expect((await probe.get('/health/ready')).status).toBe(200);
+    healthy = false;
+    expect((await probe.get('/health/ready')).status).toBe(200); // within the success window
+    await sleep(200);
+    expect((await probe.get('/health/ready')).status).toBe(503);
+    expect(ext.runs).toBe(3);
+  });
+
+  test('response shape is unchanged for cached results', async () => {
+    const probe = healthApp({ ext: counted(60000) });
+    await probe.get('/health/ready');
+    const res = await probe.get('/health/ready');
+    expect(Object.keys(res.body.checks.ext).sort()).toEqual(['latencyMs', 'required', 'status']);
+  });
+});
+
 describe('Structured logging', () => {
   test('writes one JSON object per line with the standard fields', async () => {
     const lines = await captureLogs(async () => logger.info('worker started', { queue: 'main' }));

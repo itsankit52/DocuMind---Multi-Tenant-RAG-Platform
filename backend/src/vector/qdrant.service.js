@@ -4,7 +4,25 @@
  * Enforces strict multi-tenant isolation and deterministic point IDs.
  */
 
+const { Agent } = require('undici');
 const env = require('../config/env');
+
+/**
+ * Connection pool for Qdrant. fetch's default pool drops a connection after ~4 s idle, so with
+ * Qdrant Cloud in another region nearly every request paid a new TCP + TLS handshake (measured:
+ * ~860 ms per search after 10 s idle vs ~200 ms on a reused connection). Qdrant Cloud sends no
+ * Keep-Alive hint and was measured keeping idle connections for at least 90 s, so idle connections
+ * are kept for 75 s: the readiness check (Qdrant result cached 60 s) then keeps one warm. A server
+ * hint, if one is ever sent, is honoured up to 120 s. A connection the server closed in the
+ * meantime is covered by the single retry in _request.
+ * TLS settings are the defaults (certificate verification on); no credentials live in the pool.
+ */
+const POOL_OPTIONS = Object.freeze({
+  connections: 8, // per origin; API and worker issue few concurrent Qdrant calls
+  keepAliveTimeout: 75000,
+  keepAliveMaxTimeout: 120000,
+  connect: { timeout: 10000 },
+});
 
 class QdrantService {
   constructor(config = {}) {
@@ -14,6 +32,13 @@ class QdrantService {
     this.dimension = config.dimension || env.CLOUDFLARE_EMBEDDING_DIMENSION;
     // collection|version pairs already verified by ensureCollection in this process
     this._verifiedCollections = new Set();
+    // Creating the pool opens nothing; connections are made on the first request.
+    this.dispatcher = config.dispatcher || new Agent(POOL_OPTIONS);
+  }
+
+  /** Close pooled connections (graceful shutdown). Waits for in-flight requests. */
+  async close() {
+    if (this.dispatcher && !this.dispatcher.closed) await this.dispatcher.close();
   }
 
   /** True when a Qdrant error means "this collection does not exist". */
@@ -33,8 +58,8 @@ class QdrantService {
       ...(options.headers || {}),
     };
 
-    // Qdrant closes idle keep-alive sockets after 5s; fetch may reuse one at that instant
-    // and fail before the request is processed. All operations here are idempotent
+    // Qdrant may close an idle pooled connection just as it is reused, failing the request
+    // before it is processed. All operations here are idempotent
     // (deterministic point IDs), so one immediate retry on a network-level error is safe.
     let response;
     for (let attempt = 1; ; attempt++) {
@@ -43,6 +68,7 @@ class QdrantService {
         response = await fetch(url, {
           ...options,
           headers,
+          dispatcher: this.dispatcher,
           signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
         });
         break;

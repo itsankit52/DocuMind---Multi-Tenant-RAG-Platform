@@ -15,6 +15,7 @@ const { streamRegistry } = require('./sse/sse-session');
 
 const minioService = require('./storage/minio.service');
 const rabbitmqService = require('./queue/rabbitmq.service');
+const qdrantService = require('./vector/qdrant.service');
 
 const PORT = env.PORT;
 
@@ -50,6 +51,7 @@ async function closeResources() {
       await rabbitmqService.close();
       console.log('RabbitMQ connection closed.');
     }
+    await qdrantService.close();
   } catch (err) {
     console.error('Error during shutdown:', err);
   }
