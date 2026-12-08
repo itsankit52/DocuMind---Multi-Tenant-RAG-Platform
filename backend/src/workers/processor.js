@@ -15,12 +15,17 @@ const { createChunks } = require('../processing/chunker');
 const env = require('../config/env');
 const logger = require('../observability/logger');
 const { metrics, safe, secondsSince } = require('../observability/metrics');
+const jobPerf = require('../observability/job-perf');
+const { timed } = jobPerf;
 
-/** Metrics only — never throws. */
+/** Metrics only — never throws. Also sets the outcome on the per-job performance summary. */
 const recordJob = (outcome, start) => safe(() => {
+  jobPerf.setStatus(outcome);
   metrics.processingJobs.inc({ outcome });
   if (start) metrics.processingDuration.observe({ outcome }, secondsSince(start));
 });
+/** One structured performance line per handled delivery (numbers and stage names only). */
+const logPerformance = summary => logger.info('worker.job.performance', summary);
 const recordStage = (stage, start) => safe(() => metrics.processingStageDuration.observe({ stage }, secondsSince(start)));
 
 // Carried on retried deliveries: how many times the job lookup has failed (database errors).
@@ -62,7 +67,10 @@ class DocumentProcessor {
    */
   async processJob(payload, controls) {
     // Every log line emitted while handling this message carries its jobId.
-    return logger.runWithContext({ jobId: payload && payload.jobId }, () => this._processJob(payload, controls));
+    const jobId = payload && typeof payload.jobId === 'string' && UUID_RE.test(payload.jobId) ? payload.jobId : null;
+    return logger.runWithContext({ jobId: payload && payload.jobId }, () => jobPerf.runJob(
+      { jobId }, () => this._processJob(payload, controls), { onSummary: logPerformance },
+    ));
   }
 
   async _processJob(payload, controls) {
@@ -90,7 +98,7 @@ class DocumentProcessor {
 
     let job;
     try {
-      job = await withTenantTransaction(claimedOrgId, client => jobRepo.findById(client, jobId));
+      job = await timed('lookup', () => withTenantTransaction(claimedOrgId, client => jobRepo.findById(client, jobId)));
     } catch (err) {
       // Bounded: after JOB_LOOKUP_MAX_ATTEMPTS the delivery is dead-lettered (never dropped).
       // The job row itself is left to stale-job recovery once the database is back.
@@ -136,7 +144,7 @@ class DocumentProcessor {
     }
 
     // Step 2: Claim the job atomically (single conditional UPDATE, now under the job's tenant)
-    const claimedJob = await withTenantTransaction(trustedOrgId, client => jobRepo.claimJob(client, jobId, this.workerId));
+    const claimedJob = await timed('claim', () => withTenantTransaction(trustedOrgId, client => jobRepo.claimJob(client, jobId, this.workerId)));
     if (!claimedJob) {
       console.log(`ℹ️ Job ${jobId} already claimed or in progress by another worker.`);
       recordJob('skipped');
@@ -145,6 +153,7 @@ class DocumentProcessor {
 
     const currentAttempt = claimedJob.attempts;
     const maxAttempts = claimedJob.max_attempts || env.MAX_PROCESSING_ATTEMPTS || 3;
+    jobPerf.annotate('attempt', currentAttempt);
 
     console.log(`🚀 [${this.workerId}] Processing Job ${jobId} for Doc ${documentId} (Attempt ${currentAttempt}/${maxAttempts})`);
 
@@ -152,9 +161,10 @@ class DocumentProcessor {
     const jobStart = process.hrtime.bigint();
     safe(() => metrics.processingInProgress.inc());
     try {
-      await withTenantTransaction(trustedOrgId, async (client) => {
+      await timed('processingTransaction', () => withTenantTransaction(trustedOrgId, async (client) => {
         // Hold the job row for the whole run (released at commit/rollback, or when this process
         // dies). Stale-job recovery skips locked rows, so a slow live run is never "recovered".
+        jobPerf.startStage('prepare');
         if (!(await jobRepo.lockForProcessing(client, jobId, this.workerId))) {
           throw new ClaimLostError(jobId);
         }
@@ -170,9 +180,11 @@ class DocumentProcessor {
         if (!doc) {
           throw new Error(`Document ${documentId} not found or has been deleted.`);
         }
+        jobPerf.endStage('prepare');
 
         // Fetch file buffer from MinIO
         let stageStart = process.hrtime.bigint();
+        jobPerf.startStage('download');
         let fileStream;
         try {
           fileStream = await minioService.getObjectStream(doc.storage_key);
@@ -185,7 +197,10 @@ class DocumentProcessor {
           throw new Error('Retrieved file from storage is empty.');
         }
         recordStage('download', stageStart);
+        jobPerf.endStage('download');
+        jobPerf.annotate('fileBytes', buffer.length);
         stageStart = process.hrtime.bigint();
+        jobPerf.startStage('extraction');
 
         // Extract text by the stored type, which upload derived from the content-verified
         // extension; a later rename cannot change it. The filename is only a fallback for
@@ -206,6 +221,8 @@ class DocumentProcessor {
         }
 
         recordStage('extraction', stageStart);
+        jobPerf.endStage('extraction');
+        jobPerf.annotate('pages', extractedData.numPages);
 
         if (!extractedData.fullText || extractedData.fullText.trim().length === 0) {
           throw new Error('Document contains no extractable text.');
@@ -222,6 +239,7 @@ class DocumentProcessor {
 
         // Chunk text
         stageStart = process.hrtime.bigint();
+        jobPerf.startStage('chunking');
         const chunks = createChunks(normalizedPages, {
           chunkSize: env.CHUNK_SIZE,
           chunkOverlap: env.CHUNK_OVERLAP,
@@ -232,43 +250,48 @@ class DocumentProcessor {
           throw new Error('No valid chunks generated from extracted text.');
         }
         recordStage('chunking', stageStart);
+        jobPerf.endStage('chunking');
+        jobPerf.annotate('chunks', chunks.length);
         safe(() => metrics.chunksCreated.inc(chunks.length));
 
         // Persist chunks atomically (delete old chunks for idempotency, then bulk insert)
+        jobPerf.startStage('chunkPersist');
         await chunkRepo.deleteByDocumentId(client, documentId);
         const insertedChunks = await chunkRepo.insertChunks(client, {
           organizationId: trustedOrgId,
           documentId,
           chunks,
         });
+        jobPerf.endStage('chunkPersist');
 
         // Verify the versioned collection BEFORE spending provider quota on embeddings: it must
         // exist with the model's dimension and hold no vectors from another embedding model.
         const embeddingVersion = embeddingService.version;
-        await qdrantService.ensureCollection(env.QDRANT_COLLECTION, embeddingService.dimension, 'Cosine', { embeddingVersion });
+        await timed('collectionCheck', () => qdrantService.ensureCollection(env.QDRANT_COLLECTION, embeddingService.dimension, 'Cosine', { embeddingVersion }));
 
         // Step 3a: Embedding Generation Stage (batched provider calls)
         console.log(`[${this.workerId}] [Embedding] Starting embedding generation for ${insertedChunks.length} chunks (Doc ${documentId})...`);
-        await jobRepo.updateJobStatus(client, jobId, { stage: 'embedding' });
+        await timed('stageStatusUpdates', () => jobRepo.updateJobStatus(client, jobId, { stage: 'embedding' }));
 
         const chunkTexts = insertedChunks.map(c => c.content);
         stageStart = process.hrtime.bigint();
-        const embeddings = await embeddingService.embedTexts(chunkTexts);
+        // "embed", not "embedding": the logger redacts field names containing "embedding".
+        const embeddings = await timed('embed', () => embeddingService.embedTexts(chunkTexts));
         console.log(`[${this.workerId}] [Embedding] Generated ${embeddings.length} embeddings successfully.`);
         recordStage('embedding', stageStart);
 
         // Step 3b: Vector Indexing Stage (Qdrant)
         console.log(`[${this.workerId}] [Qdrant] Indexing ${insertedChunks.length} vectors into collection '${env.QDRANT_COLLECTION}'...`);
-        await jobRepo.updateJobStatus(client, jobId, { stage: 'indexing' });
+        await timed('stageStatusUpdates', () => jobRepo.updateJobStatus(client, jobId, { stage: 'indexing' }));
         stageStart = process.hrtime.bigint();
 
         // Chunks were re-inserted with fresh IDs: drop this document's previous vectors so a
         // reprocess/retry never leaves stale points competing for top-k slots.
-        await qdrantService.deleteByDocument({
+        await timed('qdrantDelete', () => qdrantService.deleteByDocument({
           organizationId: trustedOrgId,
           documentId,
           collectionName: env.QDRANT_COLLECTION,
-        });
+        }));
 
         const points = insertedChunks.map((chunk, idx) => ({
           id: chunk.id, // Deterministic point ID = chunk UUID
@@ -287,11 +310,13 @@ class DocumentProcessor {
           },
         }));
 
-        await qdrantService.upsertPoints(env.QDRANT_COLLECTION, points);
+        await timed('qdrantUpsert', () => qdrantService.upsertPoints(env.QDRANT_COLLECTION, points));
         recordStage('indexing', stageStart);
+        jobPerf.annotate('points', points.length);
         console.log(`[${this.workerId}] [Qdrant] Successfully indexed ${points.length} vectors for Doc ${documentId}.`);
 
         // Mark chunks as embedded in PostgreSQL
+        jobPerf.startStage('finalUpdate');
         await chunkRepo.markChunksEmbedded(client, insertedChunks.map(c => c.id), embeddingVersion);
 
         // Update document status to 'ready' — unless it was deleted while we were working
@@ -325,12 +350,14 @@ class DocumentProcessor {
             durationMs: Date.now() - new Date(claimedJob.started_at || Date.now()).getTime(),
           },
         }, client); // inside the tenant transaction: commits with the completed status
-      });
+        jobPerf.endStage('finalUpdate');
+      }));
 
       console.log(`✅ [${this.workerId}] Job ${jobId} COMPLETED successfully for Doc ${documentId}`);
       recordJob('completed', jobStart);
       return ack();
     } catch (procErr) {
+      jobPerf.failOpenStages(); // the stage that was running when the error was thrown
       if (procErr instanceof ClaimLostError) {
         // Another delivery owns the job now (it was recovered and re-claimed). Its owner
         // settles it; this delivery must not touch the job's status.
@@ -357,10 +384,10 @@ class DocumentProcessor {
         console.log(`🔄 Retrying Job ${jobId} in ${retryDelayMs}ms...`);
 
         try {
-          await withTenantTransaction(trustedOrgId, client => jobRepo.updateJobStatus(client, jobId, {
+          await timed('retryStatusUpdate', () => withTenantTransaction(trustedOrgId, client => jobRepo.updateJobStatus(client, jobId, {
             status: 'retrying',
             errorLog: procErr.message,
-          }));
+          })));
         } catch (dbErr) {
           console.error('Error updating job status to retrying:', dbErr.message);
         }
@@ -373,7 +400,7 @@ class DocumentProcessor {
 
         try {
           // One tenant transaction: the job, the document and the audit entry fail together.
-          await withTenantTransaction(trustedOrgId, async (client) => {
+          await timed('failureRecord', () => withTenantTransaction(trustedOrgId, async (client) => {
             await jobRepo.updateJobStatus(client, jobId, {
               status: 'failed',
               errorLog: procErr.message,
@@ -398,15 +425,15 @@ class DocumentProcessor {
                 error: procErr.message,
               },
             }, client);
-          });
+          }));
 
           // The processing transaction rolled back, but Qdrant is not transactional: remove any
           // vectors this attempt already upserted so a failed/deleted document leaves no orphans.
-          await qdrantService.deleteByDocument({
+          await timed('failureQdrantCleanup', () => qdrantService.deleteByDocument({
             organizationId: trustedOrgId,
             documentId,
             collectionName: env.QDRANT_COLLECTION,
-          }).catch(err => console.error('Qdrant cleanup after failure failed:', err.message));
+          }).catch(err => console.error('Qdrant cleanup after failure failed:', err.message)));
         } catch (dbErr) {
           console.error('Error recording job failure in database:', dbErr.message);
         }

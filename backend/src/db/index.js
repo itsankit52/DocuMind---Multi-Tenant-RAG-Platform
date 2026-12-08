@@ -2,6 +2,7 @@ const { Pool } = require('pg');
 const env = require('../config/env');
 const { metrics, safe, secondsSince } = require('../observability/metrics');
 const logger = require('../observability/logger');
+const jobPerf = require('../observability/job-perf');
 
 /**
  * The worker process (src/worker.js sets DOCUMIND_PROCESS_ROLE=worker before loading this module)
@@ -38,9 +39,15 @@ function observeQuery(originalQuery) {
     const result = originalQuery.apply(this, args);
     if (!result || typeof result.then !== 'function') return result;
     const operation = sqlOperation(args[0]);
+    // Per-job statement counter (worker): attributed to the job whose async context issued the
+    // call, captured now — never a process-global counter. No store outside a job.
+    const perf = jobPerf.current();
+    safe(() => perf && perf.countStatement(operation));
+    const addTime = () => safe(() => perf && perf.addStatementTime(process.hrtime.bigint() - start));
     return result.then(
       (value) => {
         safe(() => metrics.dbQueryDuration.observe({ operation }, secondsSince(start)));
+        addTime();
         return value;
       },
       (err) => {
@@ -48,6 +55,7 @@ function observeQuery(originalQuery) {
           metrics.dbQueryDuration.observe({ operation }, secondsSince(start));
           metrics.dbQueryErrors.inc({ operation });
         });
+        addTime();
         throw err;
       },
     );
