@@ -6,6 +6,7 @@
 
 const { Agent } = require('undici');
 const env = require('../config/env');
+const { iterateUpsertBatches, resolveBatchLimits } = require('./upsert-batches');
 
 /**
  * Connection pool for Qdrant. fetch's default pool drops a connection after ~4 s idle, so with
@@ -34,6 +35,8 @@ class QdrantService {
     this._verifiedCollections = new Set();
     // Creating the pool opens nothing; connections are made on the first request.
     this.dispatcher = config.dispatcher || new Agent(POOL_OPTIONS);
+    // Upsert request bounds (P1-5); validated here so a bad value fails at construction.
+    this.upsertBatchLimits = resolveBatchLimits({ maxBytes: config.upsertBatchMaxBytes, maxPoints: config.upsertBatchMaxPoints });
   }
 
   /** Close pooled connections (graceful shutdown). Waits for in-flight requests. */
@@ -250,22 +253,40 @@ class QdrantService {
       }
     }
 
-    // Batch upsert into Qdrant
-    const res = await this._request(`/collections/${collectionName}/points?wait=true`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        points: points.map(p => ({
-          id: p.id,
-          vector: p.vector,
-          payload: p.payload,
-        })),
-      }),
-    });
+    // Bounded batches (P1-5), sent strictly one after another in input order, each with
+    // wait=true. Every point was validated above, so a validation error never leaves a partial
+    // write. A failed batch rejects with the original error and stops the loop: the caller's
+    // existing failure path handles it (the processing transaction rolls back; the retry's
+    // deleteByDocument, or the permanent-failure cleanup, removes points already written).
+    // Re-sending a point ID overwrites it (upsert), so retries never duplicate points.
+    let res;
+    let batches = 0;
+    let bytes = 0;
+    let maxBatchBytes = 0;
+    for (const batch of iterateUpsertBatches(points, this.upsertBatchLimits)) {
+      try {
+        res = await this._request(`/collections/${collectionName}/points?wait=true`, {
+          method: 'PUT',
+          body: batch.body,
+        });
+      } catch (err) {
+        // Diagnostics only; the message (used for retry classification) is unchanged.
+        err.upsertBatchIndex = batches;
+        err.upsertPointsWritten = batch.firstIndex;
+        throw err;
+      }
+      batches += 1;
+      bytes += batch.bytes;
+      maxBatchBytes = Math.max(maxBatchBytes, batch.bytes);
+    }
 
     return {
       status: res.status || 'ok',
       result: res.result,
       count: points.length,
+      batches,
+      bytes,
+      maxBatchBytes,
     };
   }
 

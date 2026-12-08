@@ -306,9 +306,13 @@ class DocumentProcessor {
           },
         }));
 
-        await timed('qdrantUpsert', () => qdrantService.upsertPoints(env.QDRANT_COLLECTION, points));
+        const upsert = await timed('qdrantUpsert', () => qdrantService.upsertPoints(env.QDRANT_COLLECTION, points));
         recordStage('indexing', stageStart);
         jobPerf.annotate('points', points.length);
+        // Bounded upsert batches (P1-5): request count and request-body sizes, numbers only
+        jobPerf.annotate('upsertRequests', upsert && upsert.batches);
+        jobPerf.annotate('upsertBytes', upsert && upsert.bytes);
+        jobPerf.annotate('upsertMaxBatchBytes', upsert && upsert.maxBatchBytes);
         console.log(`[${this.workerId}] [Qdrant] Successfully indexed ${points.length} vectors for Doc ${documentId}.`);
 
         // Mark chunks as embedded in PostgreSQL
