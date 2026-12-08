@@ -166,7 +166,7 @@ describe('Document processing metrics', () => {
     jest.spyOn(jobRepo, 'claimJob').mockResolvedValue({ id: 'job-1', attempts: 1, max_attempts: 3 });
     jest.spyOn(jobRepo, 'lockForProcessing').mockResolvedValue({ id: 'job-1' });
     jest.spyOn(jobRepo, 'updateJobStatus').mockResolvedValue();
-    jest.spyOn(docRepo, 'findById').mockRejectedValue(new Error('connection reset by peer'));
+    jest.spyOn(docRepo, 'markProcessing').mockRejectedValue(new Error('connection reset by peer')); // worker's document fetch
     const before = await metricValue('document_processing_jobs_total', { outcome: 'retried' });
     const inProgress = await metricValue('document_processing_in_progress');
     const c = controls();
@@ -181,7 +181,7 @@ describe('Document processing metrics', () => {
     jest.spyOn(jobRepo, 'claimJob').mockResolvedValue({ id: 'job-2', attempts: 3, max_attempts: 3 });
     jest.spyOn(jobRepo, 'lockForProcessing').mockResolvedValue({ id: 'job-2' });
     jest.spyOn(jobRepo, 'updateJobStatus').mockResolvedValue();
-    jest.spyOn(docRepo, 'findById').mockResolvedValue(null); // -> "not found" (permanent)
+    jest.spyOn(docRepo, 'markProcessing').mockResolvedValue(null); // worker's document fetch -> "not found" (permanent)
     jest.spyOn(auditRepo, 'log').mockResolvedValue();
     const dlq = jest.spyOn(rabbitmqService, 'publishDeadLetter').mockResolvedValue(true);
     const before = {

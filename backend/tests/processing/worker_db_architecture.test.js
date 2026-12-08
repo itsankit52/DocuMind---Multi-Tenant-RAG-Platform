@@ -268,7 +268,8 @@ describe('processor permanent failure: job, document and audit in one tenant tra
   async function failingRun({ breakAudit }) {
     const d = await insertDoc(A, 'uploaded');
     const j = await insertJob({ org: A, documentId: d.id, status: 'queued', attempts: 0 });
-    jest.spyOn(docRepo, 'findById').mockResolvedValue(null); // → "not found": permanent failure
+    // the worker fetches the document through markProcessing (P1-2); null → "not found": permanent failure
+    jest.spyOn(docRepo, 'markProcessing').mockResolvedValue(null);
     jest.spyOn(qdrantService, 'deleteByDocument').mockResolvedValue();
     const dlq = jest.spyOn(rabbitmqService, 'publishDeadLetter').mockResolvedValue(true);
     if (breakAudit) {

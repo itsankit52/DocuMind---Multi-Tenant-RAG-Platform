@@ -127,8 +127,8 @@ describe('checked-out PostgreSQL client loses its connection', () => {
        VALUES ($1, $2, 'text_extraction', 'queued', 0, 3) RETURNING *`,
       [A.orgId, doc.id],
     );
-    const original = docRepo.findById;
-    jest.spyOn(docRepo, 'findById').mockImplementation(async (client, id) => {
+    const original = docRepo.markProcessing;
+    jest.spyOn(docRepo, 'markProcessing').mockImplementation(async (client, id) => {
       const row = await original(client, id);
       await killBackend(client); // the processing transaction's connection dies
       return row;

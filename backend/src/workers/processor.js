@@ -169,14 +169,9 @@ class DocumentProcessor {
           throw new ClaimLostError(jobId);
         }
 
-        // Update document status to 'processing'
-        await client.query(
-          "UPDATE documents SET status = 'processing', updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
-          [documentId]
-        );
-
-        // Fetch document metadata
-        const doc = await docRepo.findById(client, documentId);
+        // Update document status to 'processing' and fetch its metadata in one statement (the same
+        // UPDATE as before, with RETURNING *; it also holds the document row lock until commit).
+        const doc = await docRepo.markProcessing(client, documentId);
         if (!doc) {
           throw new Error(`Document ${documentId} not found or has been deleted.`);
         }
@@ -270,8 +265,10 @@ class DocumentProcessor {
         await timed('collectionCheck', () => qdrantService.ensureCollection(env.QDRANT_COLLECTION, embeddingService.dimension, 'Cosine', { embeddingVersion }));
 
         // Step 3a: Embedding Generation Stage (batched provider calls)
+        // No intermediate job-stage UPDATEs here (P1-2): written inside this uncommitted transaction
+        // they were invisible to every other session and always overwritten by 'completed' (or
+        // discarded on rollback), so they cost two round trips and changed nothing observable.
         console.log(`[${this.workerId}] [Embedding] Starting embedding generation for ${insertedChunks.length} chunks (Doc ${documentId})...`);
-        await timed('stageStatusUpdates', () => jobRepo.updateJobStatus(client, jobId, { stage: 'embedding' }));
 
         const chunkTexts = insertedChunks.map(c => c.content);
         stageStart = process.hrtime.bigint();
@@ -282,7 +279,6 @@ class DocumentProcessor {
 
         // Step 3b: Vector Indexing Stage (Qdrant)
         console.log(`[${this.workerId}] [Qdrant] Indexing ${insertedChunks.length} vectors into collection '${env.QDRANT_COLLECTION}'...`);
-        await timed('stageStatusUpdates', () => jobRepo.updateJobStatus(client, jobId, { stage: 'indexing' }));
         stageStart = process.hrtime.bigint();
 
         // Chunks were re-inserted with fresh IDs: drop this document's previous vectors so a

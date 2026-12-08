@@ -47,6 +47,21 @@ async function findById(client, id) {
   return rows[0] || null;
 }
 
+/**
+ * Worker: mark a live document 'processing' and return it, in one statement (Performance Phase 2,
+ * P1-2). This is the worker's former status UPDATE with RETURNING *: same predicate as findById,
+ * same RLS checks, and the same FOR NO KEY UPDATE row lock held until the transaction ends. The
+ * returned row is the one a findById right after the UPDATE returned (status 'processing').
+ * Returns null when the document does not exist, is soft-deleted or belongs to another tenant.
+ */
+async function markProcessing(client, id) {
+  const { rows } = await client.query(
+    "UPDATE documents SET status = 'processing', updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING *",
+    [id],
+  );
+  return rows[0] || null;
+}
+
 async function listByOrganization(client, { page = 1, limit = 20 } = {}) {
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
@@ -103,6 +118,7 @@ async function updateMetadata(client, id, { filename }) {
 module.exports = {
   createDocument,
   findById,
+  markProcessing,
   listByOrganization,
   softDelete,
   updateMetadata,
