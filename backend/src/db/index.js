@@ -54,11 +54,31 @@ function observeQuery(originalQuery) {
   };
 }
 
+// Checked-out-client connection errors must not crash the process either. pg-pool detaches its
+// idle 'error' listener while a client is checked out, so a connection that dies mid-use (e.g.
+// across a host suspend/resume) used to emit an unhandled 'error' and terminate Node. With this
+// permanent listener the pending/next query rejects as usual (callers roll back or retry) and
+// release() evicts the client, because pg-pool drops clients that are no longer queryable.
+// Errors on idle clients are still reported once, by pool.on('error') below. A lost connection
+// can emit twice (the server's FATAL message, then the socket close): report it once per client.
+const CHECKED_OUT = Symbol('documind.pgClientCheckedOut');
+const REPORTED = Symbol('documind.pgClientErrorReported');
+
+function onClientError(client, err) {
+  if (!client[CHECKED_OUT] || client[REPORTED]) return;
+  client[REPORTED] = true;
+  safe(() => metrics.dbQueryErrors.inc({ operation: 'connection' }));
+  logger.error('PostgreSQL connection lost while in use', { error: err });
+}
+
 // pool.query(...) and queries on checked-out clients (transactions)
 pool.query = observeQuery(pool.query);
 pool.on('connect', (client) => {
   client.query = observeQuery(client.query);
+  client.on('error', (err) => onClientError(client, err));
 });
+pool.on('acquire', (client) => { client[CHECKED_OUT] = true; });
+pool.on('release', (_err, client) => { client[CHECKED_OUT] = false; });
 
 // Idle-client errors (e.g. server restart) must not crash the process.
 pool.on('error', (err) => {
