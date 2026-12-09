@@ -402,3 +402,49 @@ describe('R-1 backlog drain', () => {
     await m.s.stop();
   });
 });
+
+describe('follow-up after startup / reconnect runs', () => {
+  test('followUpAfter: a startup or reconnect run schedules exactly one follow-up; it does not chain', async () => {
+    const relay = makeTask('relay', []);
+    const s = createMaintenanceScheduler({ tasks: [relay], intervalMs: 1800000, followUpDelayMs: 35000, followUpAfter: ['startup', 'reconnect'] });
+    await s.runNow('startup');
+    await s.runNow('reconnect'); // the pending follow-up is not duplicated
+    expect(relay.calls).toBe(2);
+    await jest.advanceTimersByTimeAsync(35000);
+    expect(relay.calls).toBe(3);
+    await jest.advanceTimersByTimeAsync(120000);
+    expect(relay.calls).toBe(3); // the follow-up run does not schedule another
+    await s.stop();
+  });
+
+  test('interval and manual runs do not schedule a follow-up; neither does the default configuration', async () => {
+    const relay = makeTask('relay', []);
+    const s = createMaintenanceScheduler({ tasks: [relay], intervalMs: 1000, followUpDelayMs: 500, followUpAfter: ['startup', 'reconnect'] });
+    s.start();
+    await jest.advanceTimersByTimeAsync(1000); // interval run
+    await s.runNow('manual');
+    await s.stop();
+    expect(relay.calls).toBe(2);
+    expect(jest.getTimerCount()).toBe(0);
+
+    const plain = makeTask('relay', []);
+    const d = createMaintenanceScheduler({ tasks: [plain], intervalMs: 1800000, followUpDelayMs: 500 });
+    await d.runNow('startup');
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(plain.calls).toBe(1);
+    await d.stop();
+  });
+
+  test('worker maintenance: one follow-up 35 s after a reconnect run, then nothing until the interval', async () => {
+    const m = stubbedMaintenance();
+    await m.s.runNow('reconnect');
+    await jest.advanceTimersByTimeAsync(34999);
+    expect(m.relayCalls).toHaveLength(1);
+    await jest.advanceTimersByTimeAsync(1);
+    expect(m.relayCalls).toHaveLength(2);
+    expect(m.summaries().map((r) => r.reason)).toEqual(['reconnect', 'follow-up']);
+    await jest.advanceTimersByTimeAsync(600000);
+    expect(m.relayCalls).toHaveLength(2);
+    await m.s.stop();
+  });
+});

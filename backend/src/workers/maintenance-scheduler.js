@@ -10,8 +10,10 @@
  *    sequentially in one tick — one database wake-up per interval, never two drifting timers.
  *  - R1: event triggers run the tasks immediately: at worker startup and after every RabbitMQ
  *    reconnect (the moments a failed publish or an abandoned job most likely needs attention),
- *    plus one follow-up run shortly after a sweep requeued jobs, so their new outbox events are
- *    relayed once they pass the relay's minimum age instead of waiting a whole interval.
+ *    plus one follow-up run shortly afterwards (after a startup/reconnect run, or when a sweep
+ *    requeued jobs), so events too young for the relay at that moment — a publish that failed
+ *    just before the reconnect, or the requeued jobs' new outbox events — are relayed once they
+ *    pass the relay's minimum age instead of waiting a whole interval.
  *
  * Overlap rules (one process): runs never overlap and a task never runs concurrently with itself.
  *  - An interval tick while a run is in progress is skipped (as before).
@@ -58,10 +60,13 @@ function unref(timer) {
  *   onError?: (err: Error) => void }>} opts.tasks  run sequentially, in this order
  * @param {number} opts.intervalMs
  * @param {number} [opts.followUpDelayMs]
+ * @param {string[]} [opts.followUpAfter]  run reasons that always schedule one follow-up run
  * @param {(summary: object) => void} [opts.onRun]  called after each run (logging)
  * @param {object} [opts.timers]  injectable timer functions (tests)
  */
-function createMaintenanceScheduler({ tasks, intervalMs, followUpDelayMs = FOLLOW_UP_DELAY_MS, onRun = null, timers = TIMERS }) {
+function createMaintenanceScheduler({
+  tasks, intervalMs, followUpDelayMs = FOLLOW_UP_DELAY_MS, followUpAfter = [], onRun = null, timers = TIMERS,
+}) {
   if (!Array.isArray(tasks) || tasks.length === 0) throw new Error('createMaintenanceScheduler: tasks are required');
   for (const t of tasks) {
     if (!t || typeof t.name !== 'string' || typeof t.run !== 'function') throw new Error('createMaintenanceScheduler: each task needs a name and run()');
@@ -100,7 +105,7 @@ function createMaintenanceScheduler({ tasks, intervalMs, followUpDelayMs = FOLLO
         } catch (_) { /* logging must not break the run */ }
       }
     }
-    if (followUp) scheduleFollowUp();
+    if (followUp || followUpAfter.includes(reason)) scheduleFollowUp();
     if (onRun) {
       try { onRun({ reason, durationMs: Date.now() - started, results }); } catch (_) { /* ignore */ }
     }
@@ -191,6 +196,9 @@ function createWorkerMaintenance({
   return createMaintenanceScheduler({
     intervalMs,
     followUpDelayMs,
+    // Events whose publish failed just before a startup/reconnect are younger than the relay's
+    // minimum age during that run: one follow-up relays them instead of a whole interval later.
+    followUpAfter: ['startup', 'reconnect'],
     timers,
     tasks: [
       {

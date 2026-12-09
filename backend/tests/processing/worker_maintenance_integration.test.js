@@ -139,6 +139,27 @@ describe('startup run (R1) with the shared tick (R2)', () => {
     expect(await mainDepth()).toBe(1);
   });
 
+  test('a publish that failed just before a reconnect (too young for that run) is relayed by its follow-up', async () => {
+    const doc = await insertDoc(A);
+    const q = await insertJob(A, doc.id, 'queued');
+    const ev = await insertPendingEvent(A, q, 0); // failed seconds before the broker came back
+    // relayMinAgeSeconds 2 / followUpDelayMs 2500 stand in for the production 30 s / 35 s
+    const s = maintenance({ relayMinAgeSeconds: 2, followUpDelayMs: 2500 });
+    const lines = await captureLogs(async () => {
+      await s.runNow('reconnect');
+      expect((await eventsFor(q.id)).map((e) => e.status)).toEqual(['pending']); // too young
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline && (await eventsFor(q.id))[0].status !== 'published') await sleep(100);
+      while (Date.now() < deadline && s.isRunning()) await sleep(20);
+    }, 'info');
+    expect((await eventsFor(q.id)).map((e) => e.status)).toEqual(['published']);
+    const runs = lines.map((l) => JSON.parse(l)).filter((e) => e.message === 'worker.maintenance.run');
+    expect(runs.map((r) => [r.reason, r.relayed])).toEqual([['reconnect', 0], ['follow-up', 1]]);
+    await sleep(200);
+    expect(await mainDepth()).toBe(1);
+    expect(ev.id).toBeDefined();
+  });
+
   test('an idle run makes no changes: nothing published, nothing recovered', async () => {
     const doc = await insertDoc(A);
     const fresh = await insertJob(A, doc.id, 'queued');
