@@ -141,9 +141,14 @@ const envSchema = zod.object({
   WORKER_READY_DB_TIMEOUT_MS: intVar('5000', 100, 60000),
   QDRANT_TIMEOUT_MS: zod.string().transform(Number).prefault('30000'),
   JOB_LOCK_TIMEOUT_MINUTES: zod.string().transform(Number).prefault('30'),
+  // Phase 4.4 (R2): one shared schedule for the worker's outbox relay + stale-job sweep (default
+  // 30 min). Both also run at worker startup and after every RabbitMQ reconnect (R1).
+  WORKER_MAINTENANCE_INTERVAL_MS: intVar('1800000', 1000, 86400000),
+  // Deprecated since Phase 4.4: no longer read (replaced by WORKER_MAINTENANCE_INTERVAL_MS). Still
+  // accepted so existing environments and runbooks keep validating.
   OUTBOX_RELAY_INTERVAL_MS: zod.string().transform(Number).prefault('15000'),
-  // Stale-job recovery: how often the worker sweeps for abandoned jobs, and how many per sweep
   JOB_RECOVERY_INTERVAL_MS: zod.string().transform(Number).prefault('60000'),
+  // Stale-job recovery: how many abandoned jobs one sweep handles
   JOB_RECOVERY_BATCH_SIZE: zod.string().transform(Number).prefault('50'),
   // Deliveries whose job lookup keeps failing (database errors) are dead-lettered after this many
   JOB_LOOKUP_MAX_ATTEMPTS: zod.string().transform(Number).prefault('5'),

@@ -298,8 +298,7 @@ describe('Worker killed during embedding (real worker process)', () => {
         ...process.env,
         CLOUDFLARE_API_BASE_URL: `http://127.0.0.1:${blackhole.address().port}/client/v4`,
         WORKER_METRICS_PORT: '0',
-        JOB_RECOVERY_INTERVAL_MS: '3600000',
-        OUTBOX_RELAY_INTERVAL_MS: '3600000',
+        WORKER_MAINTENANCE_INTERVAL_MS: '3600000', // only the startup run happens during this test
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

@@ -14,8 +14,7 @@ const rabbitmqService = require('./queue/rabbitmq.service');
 const { pool } = require('./db');
 const qdrantService = require('./vector/qdrant.service');
 const { createWorkerServer } = require('./observability/worker-server');
-const { startOutboxRelay } = require('./queue/outbox.relay');
-const { startJobRecovery } = require('./workers/job-recovery');
+const { createWorkerMaintenance } = require('./workers/maintenance-scheduler');
 
 const worker = new DocumentWorker();
 
@@ -24,10 +23,13 @@ const observabilityServer = createWorkerServer({
   checkDb: () => pool.query('SELECT 1'),
 });
 
+// Phase 4.4 (R1/R2): outbox relay + stale-job sweep on one shared schedule
+// (WORKER_MAINTENANCE_INTERVAL_MS), and immediately at startup and after every RabbitMQ reconnect.
+const maintenance = createWorkerMaintenance();
+
 let shuttingDown = false;
 let restartTimer = null;
-let stopOutboxRelay = null;
-let stopJobRecovery = null;
+let consumerStartedOnce = false;
 
 // Dependencies may still be starting (or restarting) — retry with capped exponential backoff
 // instead of exiting, and re-subscribe if the RabbitMQ connection drops after startup.
@@ -35,6 +37,10 @@ async function startWithRetry(attempt = 1) {
   if (shuttingDown) return;
   try {
     await worker.start();
+    // R1: catch up right away — republish events whose direct publish failed and recover
+    // abandoned jobs — instead of waiting up to a whole maintenance interval.
+    maintenance.runNow(consumerStartedOnce ? 'reconnect' : 'startup').catch(() => {});
+    consumerStartedOnce = true;
     const { connection } = rabbitmqService;
     if (connection) {
       connection.once('close', () => {
@@ -70,19 +76,16 @@ async function run() {
 
   await startWithRetry();
 
-  // Republish upload/reprocess events whose direct publish never reached RabbitMQ
-  stopOutboxRelay = startOutboxRelay({ intervalMs: env.OUTBOX_RELAY_INTERVAL_MS });
-
-  // Requeue (via the outbox) or fail jobs abandoned by a crashed/killed worker
-  stopJobRecovery = startJobRecovery({ intervalMs: env.JOB_RECOVERY_INTERVAL_MS });
+  // R2: one interval for both tasks — republish upload/reprocess events whose direct publish
+  // never reached RabbitMQ, then requeue (via the outbox) or fail jobs abandoned by a dead worker.
+  maintenance.start();
 }
 
 async function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   if (restartTimer) clearTimeout(restartTimer);
-  if (stopOutboxRelay) stopOutboxRelay();
-  if (stopJobRecovery) stopJobRecovery();
+  const maintenanceStopped = maintenance.stop(); // no new runs; resolves when a running one ends
   logger.info('Worker shutdown requested', { signal });
 
   const forceExit = setTimeout(() => {
@@ -93,6 +96,7 @@ async function shutdown(signal) {
 
   try {
     await worker.stop({ drainTimeoutMs: env.SHUTDOWN_TIMEOUT_MS });
+    await maintenanceStopped; // let a running relay/sweep finish its transaction before pool.end()
     await pool.end();
     await qdrantService.close().catch(() => {});
     observabilityServer.close();

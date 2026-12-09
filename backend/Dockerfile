@@ -45,6 +45,9 @@ CMD ["node", "src/server.js"]
 # ── worker ──────────────────────────────────────────────────────────────────────
 FROM runtime AS worker
 EXPOSE 9464
-HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
-  CMD wget -q -O /dev/null "http://127.0.0.1:${WORKER_METRICS_PORT:-9464}/health/ready" || exit 1
+# Phase 4.4 (R3): liveness only. /health/ready runs a PostgreSQL query, and polling it every 15 s
+# kept a scale-to-zero database (Neon) permanently awake; Docker never acts on "unhealthy" here
+# (restart policy unless-stopped). /health/ready stays available for on-demand checks.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=5 \
+  CMD wget -q -O /dev/null "http://127.0.0.1:${WORKER_METRICS_PORT:-9464}/health/live" || exit 1
 CMD ["node", "src/worker.js"]

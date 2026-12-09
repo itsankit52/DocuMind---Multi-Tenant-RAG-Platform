@@ -15,7 +15,29 @@ const { pool } = require('../db');
 const outboxRepo = require('../repositories/outbox.repository');
 const rabbitmqService = require('./rabbitmq.service');
 
-async function relayPendingOutbox({ limit = 50, minAgeSeconds = 30 } = {}) {
+/**
+ * Phase 4.4 (R-2): longest wait for one broker confirm. A broker that stalls without closing the
+ * connection (e.g. flow control) would otherwise keep this transaction — and the worker's shared
+ * maintenance run — waiting indefinitely. A publish confirmed after the timeout stays 'pending'
+ * and is published again by a later run: a harmless duplicate (claimJob processes a job once).
+ */
+const PUBLISH_TIMEOUT_MS = 15000;
+
+function withTimeout(promise, ms) {
+  if (!ms) return promise;
+  promise.catch(() => {}); // a rejection arriving after the timeout must not be unhandled
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`broker did not confirm the publish within ${ms} ms`);
+      err.code = 'PUBLISH_TIMEOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function relayPendingOutbox({ limit = 50, minAgeSeconds = 30, publishTimeoutMs = PUBLISH_TIMEOUT_MS } = {}) {
   const client = await pool.connect();
   let published = 0;
   try {
@@ -23,7 +45,7 @@ async function relayPendingOutbox({ limit = 50, minAgeSeconds = 30 } = {}) {
     const events = await outboxRepo.fetchPendingEvents(client, limit, minAgeSeconds);
     for (const event of events) {
       try {
-        await rabbitmqService.publish(event.payload);
+        await withTimeout(rabbitmqService.publish(event.payload), publishTimeoutMs);
       } catch (err) {
         // Broker unavailable: keep the remaining events pending for the next run
         console.warn(`Outbox relay: publish failed for event ${event.id}: ${err.message}`);
@@ -63,4 +85,4 @@ function startOutboxRelay({ intervalMs = 15000, ...options } = {}) {
   return () => clearInterval(timer);
 }
 
-module.exports = { relayPendingOutbox, startOutboxRelay };
+module.exports = { relayPendingOutbox, startOutboxRelay, PUBLISH_TIMEOUT_MS };
