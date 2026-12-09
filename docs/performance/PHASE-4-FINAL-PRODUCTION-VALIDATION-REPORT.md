@@ -63,10 +63,13 @@ All runs were sequential, against `documind_test`, Redis db15 and the test queue
 
 It passed 30/30 on the rerun.
 
-**Not executed on the current working tree:** the other 56 of the 75 backend test files.
-- They last ran on `e44f743`, where all 72 then-existing files passed (Phase 4.4).
-- The four new files are among the 19 above.
-- They exercise code this phase did not touch (auth, organisations, invitations, runtime roles, observability and others). **I am not claiming a full-suite pass for the working tree.**
+**Remaining 56 files (run after commit `ef8f979`, same environment, lowest free RAM 1.38 GB):** 56/56 files passed. That is 1,063 tests passed, 31 skipped, 0 failed.
+
+The skips are opt-in suites, skipped in earlier full runs as well:
+- `tests/ai/cloudflare_live` (8): needs `CLOUDFLARE_LIVE_TESTS=1` and real credentials;
+- `tests/runtime_role/api_role`, `runtime_role`, `worker_role` (23 together): need separate real-role database logins.
+
+**Full backend suite on `ef8f979`: 75/75 files executed, all passed; 31 opt-in tests skipped.**
 
 **Frontend:** `vitest run` passed 20/20 files and 195/195 tests. `vite build` succeeded (entry 114.8 kB gzipped, ChatPage 41.8 kB gzipped).
 
@@ -89,7 +92,7 @@ It passed 30/30 on the rerun.
 | Item | State |
 |---|---|
 | Local changes | 14 modified and 4 new code/test files (backend and frontend), plus 6 new reports. The 4.4 review update is also uncommitted |
-| Commit | **Not done** |
+| Commit | `ef8f979` (local, not pushed) |
 | Push | **Not done** |
 | Deploy | **Not done**. Production is still `e44f743` |
 | Production verification of the Phase 4.5–4.8 changes | Not possible until deployed |
@@ -99,7 +102,7 @@ Untouched as instructed: `deployprocess.pdf`, `docs/perf/`, `NEON-MIGRATION-RUNB
 ## 7. Recommended next steps (each needs approval)
 
 1. Commit the Phase 4.5–4.8 changes and reports (explicit file list, no `git add .`).
-2. Run the remaining 56 backend files on that commit, RAM-gated, to restore a full-suite statement.
+2. ~~Run the remaining 56 backend files~~: done, 56/56 passed on `ef8f979`.
 3. Push. That deploys the API (P1 timing log, publish timeout) and the frontend fixes. Then rebuild and swap the worker (P2 encoding, relay refactor), keeping `phase4.4-e44f743` as the rollback.
 4. Before 2026-12-28: the Neon cut-over with the 30-min interval, then a 24-hour CU-hour check.
 5. Decide on H1 and M1; then implement M3 and the L-series hardening.
