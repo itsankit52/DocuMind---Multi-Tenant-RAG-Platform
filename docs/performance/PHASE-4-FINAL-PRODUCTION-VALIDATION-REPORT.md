@@ -106,3 +106,50 @@ Untouched as instructed: `deployprocess.pdf`, `docs/perf/`, `NEON-MIGRATION-RUNB
 3. Push. That deploys the API (P1 timing log, publish timeout) and the frontend fixes. Then rebuild and swap the worker (P2 encoding, relay refactor), keeping `phase4.4-e44f743` as the rollback.
 4. Before 2026-12-28: the Neon cut-over with the 30-min interval, then a 24-hour CU-hour check.
 5. Decide on H1 and M1; then implement M3 and the L-series hardening.
+
+## 8. Addendum: deployment and production verification (2026-12-09)
+
+**Deployment:**
+- `76ef30f` was pushed to `origin/main`.
+- Render shows `documind-api` and `documind52` live on `76ef30f` (finished 20:26 UTC) [P].
+- The legacy site `documind-multi-tenant-rag-platform` stays on `a442014`; it did not redeploy, as before.
+- Worker:
+  - Image `documind-worker:phase4.5-76ef30f`, built from a clean `git archive` of `76ef30f`.
+  - Swapped at 20:26:48 UTC with the same environment flags.
+  - Healthy, 0 restarts. Startup and follow-up maintenance runs were clean.
+  - Rollback: stopped container `documind-render-worker-prev-phase44` (`phase4.4-e44f743`, restart=no).
+
+**P2, Qdrant upsert encoding [P].** The user uploaded a 125-page, 281-chunk document at 20:39 UTC (the same chunk count as the Phase 4.3 benchmark):
+
+| Metric | Phase 4.3 | Now |
+|---|---|---|
+| Upsert bytes | 4.16 MB | 2,806,019 B (−32.5 %) |
+| Bytes per point | 14.8 kB | 10.0 kB |
+| Upsert requests | — | 2 |
+| `qdrantUpsertMs` | 6.1 s | 2,037 ms |
+| Embedding | 2.1 s | 2.35 s |
+| Total job | — | 17.7 s |
+
+The upsert time is a single sample, and network variance is not separated out.
+
+**P1, chat timing log [P].** One `rag.chat.timing` line was logged for the user's question at 20:40:47 UTC:
+
+| Field | Value |
+|---|---|
+| outcome | completed |
+| totalMs | 2,549 |
+| groundingMs | 373 (encode 114, cache miss; Qdrant search 246; PostgreSQL verify 11) |
+| Retrieval | hits 10, chunks 5, contextChars 4,035 |
+| llmFirstOutputMs | 480 |
+| chatFirstOutputMs | 866 |
+| generationMs | 2,144 |
+| Reply | 541 characters, finishReason `stop` |
+
+The line contained no question or answer text and no identifiers.
+
+**Phase 4 scope (4.5–4.10) is complete:** implemented, fully tested (75/75 backend files, 195/195 frontend tests), deployed and verified in production.
+
+**Open follow-ups**, unchanged from section 5:
+- the Neon cut-over before 2026-12-28;
+- the H1 and M1 decisions;
+- the remaining hardening items.

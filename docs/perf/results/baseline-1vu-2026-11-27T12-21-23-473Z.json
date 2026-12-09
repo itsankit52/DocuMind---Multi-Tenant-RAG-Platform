@@ -1,0 +1,1374 @@
+{
+  "vus": 1,
+  "duration": "60s",
+  "startedAt": "2026-11-27T12-21-23-473Z",
+  "results": [
+    {
+      "group": "health_live",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60000.7862,
+      "client": {
+        "requests": 118353,
+        "rps": 1972.5241533585104,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 118353,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 0,
+          "avg": 0.4019249921843943,
+          "p50": 0.5275,
+          "p90": 0.7767,
+          "p95": 1.049,
+          "p99": 1.4174159999999931,
+          "max": 8.6347
+        },
+        "waitingMs": {
+          "avg": 0.32473684993198376,
+          "p95": 0.7596
+        },
+        "respBytes": {
+          "avg": 77,
+          "min": 77,
+          "max": 77
+        },
+        "dataReceivedBytes": 66159327,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 118353,
+        "byStatus": {
+          "200": 118353
+        },
+        "meanServerMs": 0.23457483376002286,
+        "p95ServerBucketUpperBoundMs": 5,
+        "dbQueries": 0,
+        "dbQueriesPerRequest": 0,
+        "dbQueriesByOperation": {},
+        "dbTimePerRequestMs": 0,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 34.1260374204893,
+        "availableRamMB": {
+          "before": 902.0390625,
+          "min": 742.22265625,
+          "after": 756.37890625
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 30.92578125,
+            "max": 81.0546875,
+            "after": 82.265625
+          },
+          "cpuPctOfOneCore": 71.31290976467236
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 1,
+          "samples": 35
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 4.15,
+            "memMB": {
+              "before": 704.6,
+              "max": 707
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 3.26,
+            "memMB": {
+              "before": 55.52,
+              "max": 55.52
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 4.49,
+            "memMB": {
+              "before": 16.08,
+              "max": 17
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 381.38,
+            "memMB": {
+              "before": 182.5,
+              "max": 239.3
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 3.37,
+            "memMB": {
+              "before": 120.9,
+              "max": 121
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "org_my",
+      "vus": 1,
+      "model": "paced 1.6 req/s per user",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60000.356,
+      "client": {
+        "requests": 96,
+        "rps": 1.5999905067229936,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 96,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 4.0316,
+          "avg": 6.627099999999998,
+          "p50": 6.491,
+          "p90": 8.4305,
+          "p95": 9.43745,
+          "p99": 10.666495,
+          "max": 10.9058
+        },
+        "waitingMs": {
+          "avg": 6.531947916666662,
+          "p95": 9.127725
+        },
+        "respBytes": {
+          "avg": 177,
+          "min": 177,
+          "max": 177
+        },
+        "dataReceivedBytes": 63360,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 96,
+        "byStatus": {
+          "200": 96
+        },
+        "meanServerMs": 6.077741666666666,
+        "p95ServerBucketUpperBoundMs": 10,
+        "dbQueries": 192,
+        "dbQueriesPerRequest": 2,
+        "dbQueriesByOperation": {
+          "select": 192
+        },
+        "dbTimePerRequestMs": 3.7337781250000055,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 20.57966842053013,
+        "availableRamMB": {
+          "before": 807.234375,
+          "min": 807.234375,
+          "after": 860.765625
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 69.08203125,
+            "max": 69.08203125,
+            "after": 38.21484375
+          },
+          "cpuPctOfOneCore": 1.1856552172701087
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 1,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 36
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 3.21,
+            "memMB": {
+              "before": 704.3,
+              "max": 706
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 2.81,
+            "memMB": {
+              "before": 53.64,
+              "max": 55.57
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 3.16,
+            "memMB": {
+              "before": 16.9,
+              "max": 16.9
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 306.9,
+            "memMB": {
+              "before": 217.2,
+              "max": 239
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 2.8,
+            "memMB": {
+              "before": 120.3,
+              "max": 121.3
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "health_ready",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60027.0643,
+      "client": {
+        "requests": 1644,
+        "rps": 27.38764620877853,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 1644,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 22.2002,
+          "avg": 36.37803546228711,
+          "p50": 36.74505,
+          "p90": 40.93154,
+          "p95": 42.23994,
+          "p99": 45.13840399999998,
+          "max": 88.3794
+        },
+        "waitingMs": {
+          "avg": 36.08724452554744,
+          "p95": 41.990829999999995
+        },
+        "respBytes": {
+          "avg": 403.02311435523114,
+          "min": 403,
+          "max": 407
+        },
+        "dataReceivedBytes": 1458266,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 1644,
+        "byStatus": {
+          "200": 1644
+        },
+        "meanServerMs": 35.99000766423351,
+        "p95ServerBucketUpperBoundMs": 50,
+        "dbQueries": 1644,
+        "dbQueriesPerRequest": 1,
+        "dbQueriesByOperation": {
+          "select": 1644
+        },
+        "dbTimePerRequestMs": 2.8632178832116804,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 30.807552389569537,
+        "availableRamMB": {
+          "before": 734.7578125,
+          "min": 734.7578125,
+          "after": 919.24609375
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 42.4375,
+            "max": 143.765625,
+            "after": 145.37109375
+          },
+          "cpuPctOfOneCore": 14.49051075806278
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 37
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 4.29,
+            "memMB": {
+              "before": 705.3,
+              "max": 712.1
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 4.21,
+            "memMB": {
+              "before": 55.23,
+              "max": 55.99
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 4.07,
+            "memMB": {
+              "before": 15.73,
+              "max": 16.96
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 337.24,
+            "memMB": {
+              "before": 183.3,
+              "max": 239.5
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 5.87,
+            "memMB": {
+              "before": 120.4,
+              "max": 142.9
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "auth_me",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60002.0326,
+      "client": {
+        "requests": 7459,
+        "rps": 124.31245537505342,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 7459,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 3.3669,
+          "avg": 7.8506311167717,
+          "p50": 7.1596,
+          "p90": 11.61098,
+          "p95": 13.854379999999995,
+          "p99": 18.950384000000003,
+          "max": 38.5378
+        },
+        "waitingMs": {
+          "avg": 7.727095026142918,
+          "p95": 13.67789
+        },
+        "respBytes": {
+          "avg": 386,
+          "min": 386,
+          "max": 386
+        },
+        "dataReceivedBytes": 6489330,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 7459,
+        "byStatus": {
+          "200": 7459
+        },
+        "meanServerMs": 7.517468025204446,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 44754,
+        "dbQueriesPerRequest": 6,
+        "dbQueriesByOperation": {
+          "select": 22377,
+          "begin": 7459,
+          "set": 7459,
+          "commit": 7459
+        },
+        "dbTimePerRequestMs": 6.703068883228301,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 29.88496507958198,
+        "availableRamMB": {
+          "before": 557.09765625,
+          "min": 557.09765625,
+          "after": 868.125
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 37.42578125,
+            "max": 166.03515625,
+            "after": 161.2734375
+          },
+          "cpuPctOfOneCore": 30.903565129755606
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 35
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 3.11,
+            "memMB": {
+              "before": 711.6,
+              "max": 712.3
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 20.5,
+            "memMB": {
+              "before": 54.05,
+              "max": 56.26
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 3.06,
+            "memMB": {
+              "before": 16.88,
+              "max": 17
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 426.95,
+            "memMB": {
+              "before": 238.6,
+              "max": 238.6
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 3.07,
+            "memMB": {
+              "before": 143.1,
+              "max": 144.8
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "org_members",
+      "vus": 1,
+      "model": "paced 1.6 req/s per user",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60001.0512,
+      "client": {
+        "requests": 96,
+        "rps": 1.599971968491112,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 96,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 5.5612,
+          "avg": 8.139086458333335,
+          "p50": 7.8660499999999995,
+          "p90": 10.27395,
+          "p95": 10.776250000000001,
+          "p99": 12.268189999999993,
+          "max": 14.7608
+        },
+        "waitingMs": {
+          "avg": 8.054890625,
+          "p95": 10.4774
+        },
+        "respBytes": {
+          "avg": 1882,
+          "min": 1882,
+          "max": 1882
+        },
+        "dataReceivedBytes": 227232,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 96,
+        "byStatus": {
+          "200": 96
+        },
+        "meanServerMs": 7.516296874999998,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 288,
+        "dbQueriesPerRequest": 3,
+        "dbQueriesByOperation": {
+          "select": 288
+        },
+        "dbTimePerRequestMs": 5.103813541666484,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 15.61657106437221,
+        "availableRamMB": {
+          "before": 872.91015625,
+          "min": 835.8046875,
+          "after": 876.6015625
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 82.796875,
+            "max": 107.625,
+            "after": 101.4375
+          },
+          "cpuPctOfOneCore": 1.191175769896606
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 35
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 4.24,
+            "memMB": {
+              "before": 711.4,
+              "max": 712.3
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 4.9,
+            "memMB": {
+              "before": 55.83,
+              "max": 56.23
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 0.31,
+            "memMB": {
+              "before": 16.85,
+              "max": 17.15
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 304.75,
+            "memMB": {
+              "before": 182.6,
+              "max": 235.6
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 2.45,
+            "memMB": {
+              "before": 144.7,
+              "max": 144.9
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "doc_list",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60005.929,
+      "client": {
+        "requests": 6136,
+        "rps": 102.25656201406365,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 6136,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 4.7844,
+          "avg": 9.571341199478477,
+          "p50": 8.5623,
+          "p90": 14.344,
+          "p95": 16.37345,
+          "p99": 20.940774999999995,
+          "max": 57.8736
+        },
+        "waitingMs": {
+          "avg": 9.442044654498027,
+          "p95": 16.212475
+        },
+        "respBytes": {
+          "avg": 716,
+          "min": 716,
+          "max": 716
+        },
+        "dataReceivedBytes": 7363200,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 6136,
+        "byStatus": {
+          "200": 6136
+        },
+        "meanServerMs": 9.217228895045642,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 42952,
+        "dbQueriesPerRequest": 7,
+        "dbQueriesByOperation": {
+          "select": 24544,
+          "begin": 6136,
+          "set": 6136,
+          "commit": 6136
+        },
+        "dbTimePerRequestMs": 8.274881600391105,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 36.8929832270186,
+        "availableRamMB": {
+          "before": 967.3984375,
+          "min": 494.7421875,
+          "after": 871.1796875
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 57.171875,
+            "max": 83.89453125,
+            "after": 59.40625
+          },
+          "cpuPctOfOneCore": 31.504209793308647
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 35
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 4.95,
+            "memMB": {
+              "before": 712.4,
+              "max": 712.4
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 27.29,
+            "memMB": {
+              "before": 56.04,
+              "max": 56.93
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 2.91,
+            "memMB": {
+              "before": 16.39,
+              "max": 16.94
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 477.75,
+            "memMB": {
+              "before": 181.9,
+              "max": 221.3
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 10.64,
+            "memMB": {
+              "before": 144.6,
+              "max": 145.2
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "doc_get",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60003.5714,
+      "client": {
+        "requests": 6183,
+        "rps": 103.04386648558723,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 6183,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 3.5155,
+          "avg": 9.49458890506227,
+          "p50": 8.4547,
+          "p90": 14.85918,
+          "p95": 17.141080000000002,
+          "p99": 22.042504000000008,
+          "max": 73.089
+        },
+        "waitingMs": {
+          "avg": 9.359208458677022,
+          "p95": 16.97133
+        },
+        "respBytes": {
+          "avg": 648,
+          "min": 648,
+          "max": 648
+        },
+        "dataReceivedBytes": 6999156,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 6183,
+        "byStatus": {
+          "200": 6183
+        },
+        "meanServerMs": 9.12632299854437,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 43281,
+        "dbQueriesPerRequest": 7,
+        "dbQueriesByOperation": {
+          "select": 24732,
+          "begin": 6183,
+          "set": 6183,
+          "commit": 6183
+        },
+        "dbTimePerRequestMs": 8.180759178392384,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 34.075147385769114,
+        "availableRamMB": {
+          "before": 894.1796875,
+          "min": 718.9921875,
+          "after": 908.3203125
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 59.62890625,
+            "max": 110.6328125,
+            "after": 95.1640625
+          },
+          "cpuPctOfOneCore": 31.350655982402387
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 36
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 4.43,
+            "memMB": {
+              "before": 712.5,
+              "max": 712.5
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 22.72,
+            "memMB": {
+              "before": 54.45,
+              "max": 56.58
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 3.12,
+            "memMB": {
+              "before": 16.99,
+              "max": 16.99
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 516.75,
+            "memMB": {
+              "before": 182.5,
+              "max": 243
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 4.53,
+            "memMB": {
+              "before": 138.6,
+              "max": 138.6
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "org_invitations",
+      "vus": 1,
+      "model": "paced 1.6 req/s per user",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60013.0166,
+      "client": {
+        "requests": 97,
+        "rps": 1.6163160176820706,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 97,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 7.7686,
+          "avg": 11.139470103092785,
+          "p50": 10.8486,
+          "p90": 13.731900000000001,
+          "p95": 15.083619999999991,
+          "p99": 16.729343999999998,
+          "max": 17.004
+        },
+        "waitingMs": {
+          "avg": 11.031762886597939,
+          "p95": 14.654179999999984
+        },
+        "respBytes": {
+          "avg": 1379,
+          "min": 1379,
+          "max": 1379
+        },
+        "dataReceivedBytes": 180808,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 97,
+        "byStatus": {
+          "200": 97
+        },
+        "meanServerMs": 10.591650515463922,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 679,
+        "dbQueriesPerRequest": 7,
+        "dbQueriesByOperation": {
+          "select": 291,
+          "begin": 97,
+          "set": 97,
+          "commit": 97,
+          "with": 97
+        },
+        "dbTimePerRequestMs": 8.157155670103974,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 13.717826943592415,
+        "availableRamMB": {
+          "before": 881.94921875,
+          "min": 736.70703125,
+          "after": 907.296875
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 96.58984375,
+            "max": 110.83203125,
+            "after": 71.11328125
+          },
+          "cpuPctOfOneCore": 1.0797355236913604
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 1,
+          "maxWaiting": 0,
+          "maxInFlight": 1,
+          "samples": 36
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 3.17,
+            "memMB": {
+              "before": 712.5,
+              "max": 712.5
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 3.24,
+            "memMB": {
+              "before": 58.02,
+              "max": 58.02
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 2.41,
+            "memMB": {
+              "before": 16.46,
+              "max": 16.95
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 43.3,
+            "memMB": {
+              "before": 182.5,
+              "max": 213.9
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 2.47,
+            "memMB": {
+              "before": 140.2,
+              "max": 140.2
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "doc_processing",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60005.519,
+      "client": {
+        "requests": 5215,
+        "rps": 86.90867251727295,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 5215,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 5.0768,
+          "avg": 11.304779712368193,
+          "p50": 9.8469,
+          "p90": 17.320700000000002,
+          "p95": 20.80673,
+          "p99": 27.080569999999984,
+          "max": 68.6656
+        },
+        "waitingMs": {
+          "avg": 11.175238178331753,
+          "p95": 20.604100000000003
+        },
+        "respBytes": {
+          "avg": 331,
+          "min": 331,
+          "max": 331
+        },
+        "dataReceivedBytes": 4250225,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 5215,
+        "byStatus": {
+          "200": 5215
+        },
+        "meanServerMs": 10.975956663470765,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 46935,
+        "dbQueriesPerRequest": 9,
+        "dbQueriesByOperation": {
+          "select": 31290,
+          "begin": 5215,
+          "set": 5215,
+          "commit": 5215
+        },
+        "dbTimePerRequestMs": 10.101008360498703,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 35.89803517029061,
+        "availableRamMB": {
+          "before": 881.03515625,
+          "min": 642.3828125,
+          "after": 781.140625
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 44.62109375,
+            "max": 66.99609375,
+            "after": 44.5625
+          },
+          "cpuPctOfOneCore": 27.885850942318672
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 36
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 3.81,
+            "memMB": {
+              "before": 713.1,
+              "max": 713.1
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 21.22,
+            "memMB": {
+              "before": 56.46,
+              "max": 56.91
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 3.32,
+            "memMB": {
+              "before": 16.93,
+              "max": 17.06
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 427.88,
+            "memMB": {
+              "before": 182.6,
+              "max": 242.9
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 3.38,
+            "memMB": {
+              "before": 137.8,
+              "max": 138.7
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "doc_download",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60004.7423,
+      "client": {
+        "requests": 4401,
+        "rps": 73.3442029964355,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 4401,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 6.1127,
+          "avg": 13.40569504658032,
+          "p50": 11.9038,
+          "p90": 19.7527,
+          "p95": 24.2352,
+          "p99": 32.9387,
+          "max": 70.0379
+        },
+        "waitingMs": {
+          "avg": 13.26129793228812,
+          "p95": 24.16
+        },
+        "respBytes": {
+          "avg": 633,
+          "min": 633,
+          "max": 633
+        },
+        "dataReceivedBytes": 4933521,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 4401,
+        "byStatus": {
+          "200": 4401
+        },
+        "meanServerMs": 13.085279254714825,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 30807,
+        "dbQueriesPerRequest": 7,
+        "dbQueriesByOperation": {
+          "select": 17604,
+          "begin": 4401,
+          "set": 4401,
+          "commit": 4401
+        },
+        "dbTimePerRequestMs": 8.980491320154488,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 33.9536827687613,
+        "availableRamMB": {
+          "before": 847.046875,
+          "min": 649.61328125,
+          "after": 907.5625
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 50.0390625,
+            "max": 70.7109375,
+            "after": 53.99609375
+          },
+          "cpuPctOfOneCore": 29.555172304170906
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 36
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 7.16,
+            "memMB": {
+              "before": 712.5,
+              "max": 758.8
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 19.92,
+            "memMB": {
+              "before": 54.15,
+              "max": 56.43
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 4.03,
+            "memMB": {
+              "before": 16.21,
+              "max": 19.64
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 565.65,
+            "memMB": {
+              "before": 183.4,
+              "max": 241
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 69.38,
+            "memMB": {
+              "before": 138.6,
+              "max": 304.1
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "conv_list",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60004.7643,
+      "client": {
+        "requests": 9066,
+        "rps": 151.08800285713315,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 9066,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 3.4828,
+          "avg": 6.449982594308417,
+          "p50": 5.6058,
+          "p90": 9.248,
+          "p95": 11.0265,
+          "p99": 14.833285000000002,
+          "max": 38.1493
+        },
+        "waitingMs": {
+          "avg": 6.341758140304456,
+          "p95": 10.859325
+        },
+        "respBytes": {
+          "avg": 395,
+          "min": 395,
+          "max": 395
+        },
+        "dataReceivedBytes": 7969014,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 9066,
+        "byStatus": {
+          "200": 9066
+        },
+        "meanServerMs": 6.225292962717839,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 63462,
+        "dbQueriesPerRequest": 7,
+        "dbQueriesByOperation": {
+          "select": 36264,
+          "begin": 9066,
+          "set": 9066,
+          "commit": 9066
+        },
+        "dbTimePerRequestMs": 5.595497429958046,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 21.070775700575783,
+        "availableRamMB": {
+          "before": 861.15625,
+          "min": 785.09375,
+          "after": 879.421875
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 46.25390625,
+            "max": 87.64453125,
+            "after": 87.64453125
+          },
+          "cpuPctOfOneCore": 26.30309622273126
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 37
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 3.19,
+            "memMB": {
+              "before": 752,
+              "max": 753
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 21.28,
+            "memMB": {
+              "before": 55.71,
+              "max": 56.28
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 2.38,
+            "memMB": {
+              "before": 19.25,
+              "max": 20.05
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 400.21,
+            "memMB": {
+              "before": 180.3,
+              "max": 233.3
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 10.84,
+            "memMB": {
+              "before": 303.7,
+              "max": 307.2
+            }
+          }
+        }
+      }
+    },
+    {
+      "group": "conv_get",
+      "vus": 1,
+      "model": "closed loop, no think time",
+      "k6ExitCode": 0,
+      "stopReason": null,
+      "k6AbortedByThreshold": false,
+      "testRunDurationMs": 60005.366,
+      "client": {
+        "requests": 6348,
+        "rps": 105.79053879948003,
+        "failedRate": 0,
+        "failed": 0,
+        "checksPassed": 6348,
+        "checksFailed": 0,
+        "latencyMs": {
+          "min": 5.1676,
+          "avg": 9.269871203528623,
+          "p50": 8.66455,
+          "p90": 12.77034,
+          "p95": 14.354024999999996,
+          "p99": 17.545965,
+          "max": 37.0934
+        },
+        "waitingMs": {
+          "avg": 9.157755749842437,
+          "p95": 14.209125
+        },
+        "respBytes": {
+          "avg": 341,
+          "min": 341,
+          "max": 341
+        },
+        "dataReceivedBytes": 5237100,
+        "droppedIterations": 0
+      },
+      "server": {
+        "requests": 6348,
+        "byStatus": {
+          "200": 6348
+        },
+        "meanServerMs": 8.985432151858843,
+        "p95ServerBucketUpperBoundMs": 25,
+        "dbQueries": 57132,
+        "dbQueriesPerRequest": 9,
+        "dbQueriesByOperation": {
+          "select": 38088,
+          "begin": 6348,
+          "set": 6348,
+          "commit": 6348
+        },
+        "dbTimePerRequestMs": 8.20474856647746,
+        "dbQueryErrors": 0
+      },
+      "resources": {
+        "hostCpuPct": 21.599333342726656,
+        "availableRamMB": {
+          "before": 814.2109375,
+          "min": 814.2109375,
+          "after": 807.2890625
+        },
+        "api": {
+          "workingSetMB": {
+            "before": 58.953125,
+            "max": 85.828125,
+            "after": 85.765625
+          },
+          "cpuPctOfOneCore": 26.413632082875527
+        },
+        "dbPool": {
+          "maxTotal": 1,
+          "minIdle": 0,
+          "maxWaiting": 0,
+          "maxInFlight": 2,
+          "samples": 34
+        },
+        "docker": {
+          "documind-qdrant": {
+            "maxCpuPct": 1.63,
+            "memMB": {
+              "before": 752.2,
+              "max": 752.6
+            }
+          },
+          "documind-postgres": {
+            "maxCpuPct": 23.9,
+            "memMB": {
+              "before": 54.06,
+              "max": 59.9
+            }
+          },
+          "documind-redis": {
+            "maxCpuPct": 2.8,
+            "memMB": {
+              "before": 20,
+              "max": 20.54
+            }
+          },
+          "documind-rabbitmq": {
+            "maxCpuPct": 337.79,
+            "memMB": {
+              "before": 180.6,
+              "max": 241.8
+            }
+          },
+          "documind-minio": {
+            "maxCpuPct": 10.13,
+            "memMB": {
+              "before": 307.9,
+              "max": 308.3
+            }
+          }
+        }
+      }
+    }
+  ]
+}

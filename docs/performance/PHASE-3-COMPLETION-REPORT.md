@@ -1,7 +1,7 @@
 # DocuMind — Phase 3 Completion Report: Advanced Performance & Scalability
 
 - **Date:** 2026-12-09
-- **Repository state:** branch `main`, HEAD `f696821` (5 commits ahead of `origin/main`, not pushed). Phase 2 and Phase 3 changes are **uncommitted** in the working tree. Nothing committed, pushed or deployed.
+- **Repository state:** Phase 2 remainder + Phase 3 committed as `97bfec3` and pushed to `origin/main` on 2026-12-09 (with the 5 earlier Phase 2 commits). Deployment status on Render not verified (auto-deploy is Render's default).
 - **Baseline for before/after:** a separate worktree at `f696821` (Phase 2 code only for unchanged files; for files Phase 3 changed, the measurements compare the old code with the new).
 
 Result labels used throughout: **[L]** local (this laptop, `documind_test`) · **[S]** simulated network (local fake provider behind a delay proxy) · **[P]** production · **[C]** derived from code/configuration. **No local or simulated figure is claimed as a production improvement.**
@@ -244,8 +244,8 @@ All database changes are plain PostgreSQL 16 `SET LOCAL` settings and client-sid
 Before deploying, still needed (in this order):
 1. ~~Investigate the intermittent `chat_stream_failures` failure~~ — done (§5.5): not reproduced in 27 runs; no Phase 3 cause found. Optional: add the test-only diagnostic logging.
 2. ~~Build the API and worker Docker images~~ — done (§5.4).
-3. Commit Phase 2 and Phase 3 (separately) — **requires your approval**; push — **requires your approval**.
-4. Deploy — **separate approval**. Suggested order: API and worker together (the re-claim and the limits are independent; no migration). Optionally set `CLOUDFLARE_EMBEDDING_CONCURRENCY=4` on the worker after checking the Workers AI rate limit (environment change — needs approval).
+3. ~~Commit and push~~ — done on your approval: one combined commit `97bfec3` on `main` (the phases share files, so a clean split was not possible).
+4. Deploy — pushing `main` probably triggered a Render deploy of the API and frontends; **check the Render dashboard**. The worker on the PC still runs its old image and needs a separate, approved update. Suggested order: API and worker together (the re-claim and the limits are independent; no migration). Optionally set `CLOUDFLARE_EMBEDDING_CONCURRENCY=4` on the worker after checking the Workers AI rate limit (environment change — needs approval).
 5. After deployment, compare production `chat_time_to_first_token_seconds`, `document_processing_stage_duration_seconds{stage="embedding"}`, 409/503 rates and `llm_finish_total{reason="length"}` with the Step 3.1 baseline. Only then can production improvement be claimed.
 
 Timing: the Neon cutover is Sunday 20 Dec 2026, 10:00 IST. Deploying Phase 3 at least a few days earlier, or after the cutover, avoids changing two things at once.
