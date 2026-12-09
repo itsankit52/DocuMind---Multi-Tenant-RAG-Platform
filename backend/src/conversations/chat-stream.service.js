@@ -34,6 +34,7 @@ const chatService = require('./chat.service');
 const AppError = require('../utils/AppError');
 const { ABORT_CODES, ABORT_MESSAGES } = require('../sse/sse-session');
 const logger = require('../observability/logger');
+const { metrics, safe, secondsSince } = require('../observability/metrics');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_IDEMPOTENCY_KEY_LENGTH = 128; // messages.idempotency_key VARCHAR(128)
@@ -90,6 +91,7 @@ class ChatStreamService {
    * @returns {Promise<object>} prepared context; `replay` is set for an idempotent duplicate
    */
   async prepareStream({ organizationId, userId, conversationId, content, idempotencyKey }) {
+    const receivedAt = process.hrtime.bigint(); // Phase 3.6: start of the first-token clock
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
@@ -174,6 +176,7 @@ class ChatStreamService {
       throw err;
     }
 
+    safe(() => metrics.chatStreamStageDuration.observe({ stage: 'prepare' }, secondsSince(receivedAt)));
     return {
       organizationId,
       userId,
@@ -182,6 +185,7 @@ class ChatStreamService {
       trimmedContent,
       conversationContext: chatService._buildConversationContext(historyMessages, trimmedContent),
       replay: null,
+      receivedAt,
     };
   }
 
@@ -194,13 +198,26 @@ class ChatStreamService {
    * @param {function(string, object): boolean} io.emit
    * @returns {Promise<{ status: 'completed'|'replayed'|'failed'|'cancelled', code?: string }>}
    */
-  async runStream(prepared, { signal, emit }) {
+  async runStream(prepared, { signal, emit: rawEmit }) {
     const { organizationId, userId, conversation, userMessage } = prepared;
     const conversationId = conversation.id;
 
     if (prepared.replay) {
-      return this._emitReplay(prepared, emit);
+      return this._emitReplay(prepared, rawEmit);
     }
+
+    // Phase 3.6: observe the first token event once (events and payloads are unchanged).
+    let firstTokenSeen = false;
+    let contextLabel = 'none';
+    const emit = (event, data) => {
+      if (event === 'token' && !firstTokenSeen) {
+        firstTokenSeen = true;
+        if (prepared.receivedAt) {
+          safe(() => metrics.chatTimeToFirstToken.observe({ context: contextLabel }, secondsSince(prepared.receivedAt)));
+        }
+      }
+      return rawEmit(event, data);
+    };
 
     emit('start', { conversationId, userMessageId: userMessage.id });
     this._audit(prepared, 'CHAT_STREAM_STARTED', { userMessageId: userMessage.id });
@@ -212,6 +229,7 @@ class ChatStreamService {
     try {
       // ── Step 8 grounding: identical path to the non-streaming chat ─────────
       let grounding;
+      const groundingStart = process.hrtime.bigint();
       try {
         grounding = await raceAbort(ragService.prepareGroundedContext({
           organizationId,
@@ -222,13 +240,17 @@ class ChatStreamService {
         if (signal.aborted) throw err;
         throw new StreamFailure('RETRIEVAL_ERROR', err);
       }
+      safe(() => metrics.chatStreamStageDuration.observe({ stage: 'grounding' }, secondsSince(groundingStart)));
 
       if (!grounding.hasContext) {
         accumulated = ragService.NO_CONTEXT_ANSWER;
         emit('token', { text: accumulated });
       } else {
+        contextLabel = 'found';
         sources = grounding.sources;
         ({ accumulated, finishReason } = await this._generate(grounding, signal, emit));
+        const reason = ['stop', 'length'].includes(finishReason) ? finishReason : 'other';
+        safe(() => metrics.llmFinish.inc({ mode: 'stream', reason }));
       }
 
       if (signal.aborted) throw signal.reason;
@@ -298,6 +320,8 @@ class ChatStreamService {
 
     let accumulated = '';
     let tooLarge = false;
+    const llmStart = process.hrtime.bigint();
+    let firstProviderToken = true;
 
     try {
       const { finishReason } = await llmService.generateStream({
@@ -305,6 +329,10 @@ class ChatStreamService {
         contextText: grounding.fullContextText,
         signal: llmController.signal,
         onToken: (text) => {
+          if (firstProviderToken) {
+            firstProviderToken = false;
+            safe(() => metrics.llmTimeToFirstToken.observe(secondsSince(llmStart)));
+          }
           if (tooLarge || llmController.signal.aborted) return;
           if (accumulated.length + text.length > maxChars) {
             tooLarge = true;

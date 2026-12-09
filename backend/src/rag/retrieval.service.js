@@ -75,6 +75,9 @@ class RetrievalService {
         organizationId,
         limit: k * 2, // Fetch extra to allow post-filtering
         filter: { must: [{ key: 'embedding_version', match: { value: embeddingService.version } }] },
+        // Phase 3.4: only id + score are used (point id = chunk UUID; content and metadata come
+        // from the PostgreSQL cross-check under RLS), so the payload is not transferred.
+        withPayload: false,
       });
     } catch (qdrantErr) {
       // The versioned collection is created by the worker on first indexing: until then nothing

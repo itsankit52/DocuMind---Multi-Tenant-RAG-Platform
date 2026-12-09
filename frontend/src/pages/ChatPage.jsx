@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useConversations } from '../hooks/useConversations';
@@ -135,7 +135,7 @@ function MessageList({ chat, hasConversation }) {
         <EmptyState icon="messageSquare" title={hasConversation ? 'No messages yet' : 'Ask a question about your documents'}>
           Answers are grounded in your organization's documents and include their sources.
         </EmptyState>
-      ) : chat.messages.map(m => <Message key={m.id} message={m} onRetry={() => chat.retry(m.id)} canRetry={!chat.streaming} />)}
+      ) : chat.messages.map(m => <Message key={m.id} message={m} onRetry={chat.retry} canRetry={!chat.streaming} />)}
     </div>
   );
 }
@@ -166,7 +166,12 @@ function AnswerAnnouncer({ messages, streaming }) {
   return <div className="visually-hidden" aria-live="polite" aria-atomic="true" data-testid="answer-announcer">{text}</div>;
 }
 
-function Message({ message, onRetry, canRetry }) {
+/**
+ * Phase 3.8: memoized so a streamed token re-renders (and re-parses the Markdown of) only the
+ * message whose object changed; earlier messages keep their identity in useChat's state.
+ * onRetry is the stable chat.retry callback and receives the message id.
+ */
+const Message = memo(function Message({ message, onRetry, canRetry }) {
   const isUser = message.role === 'user';
   return (
     <article className={`message ${isUser ? 'message-user' : 'message-assistant'}`} data-status={message.status}
@@ -192,13 +197,13 @@ function Message({ message, onRetry, canRetry }) {
         {(message.status === 'error' || message.status === 'failed') && (
           <span className="message-error" role="alert">
             {message.errorMessage || 'Something went wrong.'}
-            {canRetry && <button type="button" className="btn btn-link btn-sm" onClick={onRetry}>Retry</button>}
+            {canRetry && <button type="button" className="btn btn-link btn-sm" onClick={() => onRetry(message.id)}>Retry</button>}
           </span>
         )}
       </div>
     </article>
   );
-}
+});
 
 function Composer({ onSend, onStop, streaming, disabled }) {
   const [text, setText] = useState('');

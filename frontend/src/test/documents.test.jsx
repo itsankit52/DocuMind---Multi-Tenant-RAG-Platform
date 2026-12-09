@@ -181,6 +181,27 @@ describe('useDocuments status polling', () => {
     expect(documentApi.list).toHaveBeenCalledTimes(calls);
   });
 
+  it('pauses polling while the tab is hidden and refreshes once when it is visible again (Phase 3.8)', async () => {
+    const hidden = vi.spyOn(document, 'hidden', 'get');
+    try {
+      documentApi.list.mockResolvedValue(listOf(doc({ status: 'processing' })));
+      hidden.mockReturnValue(true);
+      renderHook(() => useDocuments('org-a', { pollIntervalMs: 20 }));
+      await waitFor(() => expect(documentApi.list).toHaveBeenCalledTimes(1)); // initial load only
+      await new Promise(r => setTimeout(r, 150));
+      expect(documentApi.list).toHaveBeenCalledTimes(1); // no polls while hidden
+
+      documentApi.list.mockResolvedValue(listOf(doc({ status: 'ready' })));
+      hidden.mockReturnValue(false);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => expect(documentApi.list).toHaveBeenCalledTimes(2)); // one refresh on return
+      await new Promise(r => setTimeout(r, 120));
+      expect(documentApi.list).toHaveBeenCalledTimes(2); // finished: polling stops
+    } finally {
+      hidden.mockRestore();
+    }
+  });
+
   it('gives up after repeated polling errors instead of polling forever', async () => {
     documentApi.list
       .mockResolvedValueOnce(listOf(doc({ status: 'processing' })))

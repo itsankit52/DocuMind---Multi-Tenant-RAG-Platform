@@ -29,6 +29,10 @@ async function authMiddleware(req, res, next) {
     req.user = user;
     next();
   } catch (err) {
+    // Phase 3.2: a bounded database wait (no free pooled connection, statement or lock timeout)
+    // is a retryable 503/409, not a reason to log the user out.
+    const limit = AppError.fromDatabaseLimit(err);
+    if (limit) return next(limit);
     return next(new AppError('Invalid or expired token. Please log in again.', 401));
   }
 }

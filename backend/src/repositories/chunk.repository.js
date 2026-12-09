@@ -38,11 +38,16 @@ async function insertChunks(client, { organizationId, documentId, chunks }) {
         page_end = EXCLUDED.page_end,
         character_count = EXCLUDED.character_count,
         updated_at = now()
-    RETURNING *;
+    RETURNING id, organization_id, document_id, chunk_index, page_start, page_end, character_count,
+              created_at, updated_at, embedded_at, embedding_error, embedding_version;
   `;
 
+  // P2-2: every column except the chunk text comes back from the database; the text is the value
+  // just written (content = EXCLUDED.content), so it is taken from the input instead of being sent
+  // back over the network. Returned rows keep the same shape as RETURNING * did.
   const { rows } = await client.query(query, queryParams);
-  return rows;
+  const contentByIndex = new Map(chunks.map(chunk => [chunk.chunkIndex, chunk.content]));
+  return rows.map(row => ({ ...row, content: contentByIndex.get(row.chunk_index) }));
 }
 
 async function deleteByDocumentId(client, documentId) {

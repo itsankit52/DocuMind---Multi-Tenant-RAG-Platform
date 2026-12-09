@@ -46,7 +46,9 @@ class DocumentWorker {
           this.activeJobs += 1;
           try {
             const headers = (msg.properties && msg.properties.headers) || {};
-            await this.processor.processJob(parsedData, { ack, nack, retry, headers });
+            // Phase 3.3 (H1): a broker redelivery may re-claim a job whose previous run is gone.
+            const redelivered = Boolean(msg.fields && msg.fields.redelivered);
+            await this.processor.processJob(parsedData, { ack, nack, retry, headers, redelivered });
           } finally {
             this.activeJobs -= 1;
           }

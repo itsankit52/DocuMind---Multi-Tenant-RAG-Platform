@@ -21,6 +21,14 @@ const envSchema = zod.object({
   // process; when unset the worker keeps using DATABASE_URL (unchanged behaviour).
   WORKER_DATABASE_URL: zod.string().url().optional(),
   DATABASE_POOL_MAX: zod.string().transform(Number).prefault('20'),
+  // Phase 3.2 (H3/H4) bounds, in milliseconds; 0 switches a bound off.
+  // Wait for a free pooled connection (API and worker) before failing with 503.
+  DB_POOL_CONNECTION_TIMEOUT_MS: intVar('10000', 0, 600000),
+  // Transaction-local limits for API tenant transactions only (the worker's job transaction is
+  // deliberately long-lived and never gets them).
+  DB_API_STATEMENT_TIMEOUT_MS: intVar('15000', 0, 3600000),
+  DB_API_LOCK_TIMEOUT_MS: intVar('5000', 0, 3600000),
+  DB_API_IDLE_TX_TIMEOUT_MS: intVar('60000', 0, 3600000),
   REDIS_URL: zod.string().url(),
   JWT_ACCESS_SECRET: zod.string().min(32),
   JWT_REFRESH_SECRET: zod.string().min(32),
@@ -85,11 +93,15 @@ const envSchema = zod.object({
   CLOUDFLARE_EMBEDDING_DIMENSION: intVar('768', 1, 8192),
   CLOUDFLARE_EMBEDDING_POOLING: zod.enum(['cls', 'mean']).default('cls'),
   CLOUDFLARE_EMBEDDING_BATCH_SIZE: intVar('50', 1, 100),
+  // Phase 3.3 (H2): embedding batches in flight per document (default unchanged: 2). Neuron use
+  // does not depend on it (same texts); only request rate does.
+  CLOUDFLARE_EMBEDDING_CONCURRENCY: intVar('2', 1, 8),
   // bge-base-en-v1.5 accepts 512 tokens; 2000 characters stays below that for normal prose
   CLOUDFLARE_EMBEDDING_MAX_CHARS: intVar('2000', 1, 100000),
   CLOUDFLARE_TIMEOUT_MS: intVar('60000', 1000, 600000),
   CLOUDFLARE_STREAM_IDLE_TIMEOUT_MS: intVar('30000', 1000, 600000),
   CLOUDFLARE_MAX_RETRIES: intVar('3', 0, 5),
+  CLOUDFLARE_LLM_SYNC_DEADLINE_MS: intVar('90000', 0, 600000), // Phase 3.6: non-streaming answer, all attempts
   CLOUDFLARE_RETRY_BASE_DELAY_MS: intVar('500', 0, 60000),
   CLOUDFLARE_RETRY_MAX_DELAY_MS: intVar('8000', 0, 120000),
   CLOUDFLARE_HEALTH_CACHE_TTL_MS: intVar('60000', 0, 3600000),

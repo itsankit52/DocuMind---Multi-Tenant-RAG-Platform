@@ -45,12 +45,12 @@ describe('PostgreSQL statement counting', () => {
     expect(summary.postgresTimeMs).toBeGreaterThan(0);
   });
 
-  test('a tenant transaction counts BEGIN, SET ROLE, set_config, the query and COMMIT', async () => {
+  test('a tenant transaction counts its one-round-trip preamble (BEGIN; SET LOCAL ROLE; set_config — P1-1), the query and COMMIT', async () => {
     const { result, summary } = await measure(() =>
       withTenantTransaction(crypto.randomUUID(), c => c.query('SELECT 41 + 1 AS n')));
     expect(result.rows[0].n).toBe(42); // results pass through unchanged
-    expect(summary.postgresStatements).toBe(5);
-    expect(summary.postgresByOperation).toEqual({ begin: 1, set: 1, select: 2, commit: 1 });
+    expect(summary.postgresStatements).toBe(3);
+    expect(summary.postgresByOperation).toEqual({ begin: 1, select: 1, commit: 1 });
   });
 
   test('a failed transaction counts its ROLLBACK and the original error passes through', async () => {
@@ -58,7 +58,7 @@ describe('PostgreSQL statement counting', () => {
     let summary;
     await expect(jobPerf.runJob({ jobId: null }, () => withTenantTransaction(crypto.randomUUID(), async () => { throw boom; }),
       { onSummary: s => { summary = s; } })).rejects.toBe(boom);
-    expect(summary.postgresByOperation).toEqual({ begin: 1, set: 1, select: 1, rollback: 1 });
+    expect(summary.postgresByOperation).toEqual({ begin: 1, rollback: 1 });
     expect(summary.status).toBe('error');
   });
 
@@ -85,9 +85,9 @@ describe('PostgreSQL statement counting', () => {
     });
     const [a, b, c] = await Promise.all([run(3, 5), run(7, 2), run(0, 0)]);
     await background;
-    expect(a.summary.postgresStatements).toBe(3 + 5);
-    expect(b.summary.postgresStatements).toBe(7 + 5);
-    expect(c.summary.postgresStatements).toBe(5);
+    expect(a.summary.postgresStatements).toBe(3 + 3);
+    expect(b.summary.postgresStatements).toBe(7 + 3);
+    expect(c.summary.postgresStatements).toBe(3);
   });
 
   test('no context leaks after a job: the store is gone and late statements are not added', async () => {

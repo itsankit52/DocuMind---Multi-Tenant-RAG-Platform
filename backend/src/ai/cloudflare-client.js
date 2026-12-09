@@ -18,6 +18,7 @@
  * Error codes: https://developers.cloudflare.com/workers-ai/platform/errors/
  */
 
+const { Agent } = require('undici');
 const env = require('../config/env');
 const { metrics, safe } = require('../observability/metrics');
 
@@ -115,6 +116,21 @@ function sleep(ms, signal) {
   });
 }
 
+/**
+ * Phase 3.6: shared keep-alive pool for Workers AI. fetch's default pool closes a connection after
+ * ~4 s idle, so a chat question arriving after a pause paid a new TCP + TLS handshake before the
+ * embedding call and again before the LLM call. Idle connections are kept 60 s (bounded by the
+ * server's Keep-Alive hint up to 120 s). TLS verification stays on; no credentials live in the pool.
+ * Shared by the embedding and LLM providers (one origin).
+ */
+let sharedDispatcher = null;
+function sharedAgent() {
+  if (!sharedDispatcher || sharedDispatcher.closed || sharedDispatcher.destroyed) {
+    sharedDispatcher = new Agent({ connections: 16, keepAliveTimeout: 60000, keepAliveMaxTimeout: 120000, connect: { timeout: 10000 } });
+  }
+  return sharedDispatcher;
+}
+
 class CloudflareAIClient {
   constructor(config = {}) {
     this.accountId = config.accountId !== undefined ? config.accountId : env.CLOUDFLARE_ACCOUNT_ID;
@@ -126,6 +142,7 @@ class CloudflareAIClient {
     this.retryMaxDelayMs = config.retryMaxDelayMs !== undefined ? config.retryMaxDelayMs : env.CLOUDFLARE_RETRY_MAX_DELAY_MS;
     this.healthCacheTtlMs = config.healthCacheTtlMs !== undefined ? config.healthCacheTtlMs : env.CLOUDFLARE_HEALTH_CACHE_TTL_MS;
     this._healthCache = new Map();
+    this.dispatcher = config.dispatcher || sharedAgent();
     // apiToken must never be enumerable on a logged/serialized client object
     Object.defineProperty(this, 'apiToken', { enumerable: false, writable: true, value: this.apiToken });
   }
@@ -201,6 +218,7 @@ class CloudflareAIClient {
         },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: controller.signal,
+        dispatcher: this.dispatcher,
       });
       return { response, controller, release, timer, isTimedOut: () => timedOut };
     } catch (err) {

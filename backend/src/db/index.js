@@ -14,10 +14,24 @@ function connectionStringFor(processRole, config) {
   return config.DATABASE_URL;
 }
 
-const pool = new Pool({
-  connectionString: connectionStringFor(process.env.DOCUMIND_PROCESS_ROLE, env),
-  max: env.DATABASE_POOL_MAX,
-});
+/**
+ * Phase 3.2 (H3): a bounded wait for a free connection (pg default 0 = wait forever), TCP
+ * keep-alive so a connection that died silently (e.g. across a host suspend) is detected, and a
+ * per-process application_name for pg_stat_activity. All client-side or standard startup
+ * parameters; compatible with Render PostgreSQL and Neon (direct or pooled).
+ */
+function poolOptionsFor(processRole, config) {
+  return {
+    connectionString: connectionStringFor(processRole, config),
+    max: config.DATABASE_POOL_MAX,
+    connectionTimeoutMillis: config.DB_POOL_CONNECTION_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 30000,
+    application_name: processRole === 'worker' ? 'documind-worker' : 'documind-api',
+  };
+}
+
+const pool = new Pool(poolOptionsFor(process.env.DOCUMIND_PROCESS_ROLE, env));
 
 // Low-cardinality operation label derived from the leading SQL keyword (never the SQL text).
 const OPERATIONS = ['select', 'insert', 'update', 'delete', 'begin', 'commit', 'rollback', 'set', 'with'];
@@ -99,4 +113,5 @@ module.exports = {
   pool,
   sqlOperation,
   connectionStringFor,
+  poolOptionsFor,
 };

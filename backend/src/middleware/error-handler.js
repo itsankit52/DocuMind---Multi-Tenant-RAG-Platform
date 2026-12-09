@@ -15,6 +15,7 @@
 
 const env = require('../config/env');
 const logger = require('../observability/logger');
+const AppError = require('../utils/AppError');
 
 /** Detailed diagnostics need an explicit NODE_ENV=development (no default, no request input). */
 function developmentDiagnosticsEnabled(rawNodeEnv) {
@@ -66,6 +67,11 @@ function createErrorHandler({ developmentDiagnostics = false } = {}) {
     if (res.headersSent) {
       return next(err);
     }
+
+    // Phase 3.2: a raw lock/statement/pool-wait timeout becomes a retryable 409/503 instead of
+    // the generic 500 (these used to be indefinite waits). Everything else is unchanged.
+    // eslint-disable-next-line no-param-reassign
+    if (!err.isOperational) err = AppError.fromDatabaseLimit(err) || err;
 
     err.statusCode = err.statusCode || 500;
     err.status = err.status || 'error';

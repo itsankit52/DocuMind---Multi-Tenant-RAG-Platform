@@ -78,6 +78,25 @@ function validateFile(file) {
   }
 }
 
+/**
+ * Phase 3.2 (H4): while the worker processes a document it holds the document row lock for the
+ * whole job, so a delete or rename used to wait for the job to finish, with no limit. The API's
+ * transaction-local lock_timeout now ends that wait (SQLSTATE 55P03); report it as a retryable
+ * 409 about this document. Nothing has changed: the transaction is rolled back.
+ */
+function busyWhileProcessing(work) {
+  return async (client) => {
+    try {
+      return await work(client);
+    } catch (err) {
+      if (err && err.code === '55P03') {
+        throw new AppError('This document is being processed. Try again when it has finished.', 409);
+      }
+      throw err;
+    }
+  };
+}
+
 class DocumentService {
   /**
    * Upload a document:
@@ -354,7 +373,7 @@ class DocumentService {
    *    the commit means a rollback can never leave a live row whose file is already gone.
    */
   async deleteDocument({ orgId, documentId, userId }) {
-    const { doc, deletedDoc } = await withTenantTransaction(orgId, async (client) => {
+    const { doc, deletedDoc } = await withTenantTransaction(orgId, busyWhileProcessing(async (client) => {
       const doc = await docRepo.findById(client, documentId);
       if (!doc) {
         throw new AppError('Document not found.', 404);
@@ -375,7 +394,7 @@ class DocumentService {
       }, client); // same transaction as the change it records
 
       return { doc, deletedDoc };
-    });
+    }));
 
     // Post-commit cleanup: failures are logged, never surfaced — the document is already
     // gone for users and the retrieval path ignores vectors of deleted documents.
@@ -408,7 +427,7 @@ class DocumentService {
 
     let safeName = sanitizeFilename(filename.trim());
 
-    return await withTenantTransaction(orgId, async (client) => {
+    return await withTenantTransaction(orgId, busyWhileProcessing(async (client) => {
       const doc = await docRepo.findById(client, documentId);
       if (!doc) {
         throw new AppError('Document not found.', 404);
@@ -433,7 +452,7 @@ class DocumentService {
       }, client); // same transaction as the change it records
 
       return updated;
-    });
+    }));
   }
 }
 

@@ -204,6 +204,9 @@ module.exports = {
   current,
   startStage: name => guard(r => r && r.startStage(name)),
   endStage: name => guard(r => r && r.endStage(name)),
+  // Close ONE stage as failed without touching stages started after it (for a stage that runs
+  // concurrently with others; timed()'s failFrom would also close those).
+  failStage: name => guard(r => r && r.endStage(name, { failed: true })),
   failOpenStages: () => guard(r => r && r.failOpenStages()),
   setStatus: status => guard(r => r && r.setStatus(status)),
   annotate: (key, value) => guard(r => r && r.annotate(key, value)),

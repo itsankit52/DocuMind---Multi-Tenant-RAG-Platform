@@ -84,7 +84,10 @@ Answer:`;
    */
   async generateAnswer({ userQuestion, contextText, systemPrompt = this.defaultSystemPrompt, temperature = 0.0 }) {
     const body = this._requestBody({ userQuestion, contextText, systemPrompt, temperature });
-    const result = await this.client.run(this.model, body, { operation: 'llm_sync' });
+    // Phase 3.6: one overall deadline across retries (was up to 4 attempts x 60 s + backoff)
+    const deadlineMs = env.CLOUDFLARE_LLM_SYNC_DEADLINE_MS;
+    const signal = deadlineMs > 0 ? AbortSignal.timeout(deadlineMs) : undefined;
+    const result = await this.client.run(this.model, body, { operation: 'llm_sync', signal });
     const text = CloudflareLLMProvider.textOf(result);
     if (typeof result.response !== 'string' && !Array.isArray(result.choices)) {
       throw new CloudflareAIError('Cloudflare Workers AI LLM response is missing generated text.', { kind: 'malformed' });

@@ -84,6 +84,40 @@ async function claimJob(client, jobId, workerId) {
 }
 
 /**
+ * Phase 3.3 (H1): re-claim a 'processing' job whose previous run is provably gone, without
+ * waiting JOB_LOCK_TIMEOUT_MINUTES. A live run holds this row FOR UPDATE for its whole
+ * transaction (lockForProcessing) — the same liveness signal stale-job recovery uses — so the row
+ * is taken only if no transaction holds it (SKIP LOCKED: never waits, never steals from a live
+ * run). Mirrors recovery's give-up rules: not when attempts are exhausted or a newer job exists
+ * for the document (recovery then fails it as before). Returns the re-claimed row or null.
+ */
+async function reclaimAbandonedJob(client, jobId, workerId) {
+  const { rows } = await client.query(
+    `WITH free AS (
+       SELECT j.id FROM document_processing_jobs j
+       WHERE j.id = $1
+         AND j.status = 'processing'
+         AND j.attempts < COALESCE(j.max_attempts, $3::int)
+         AND NOT EXISTS (
+           SELECT 1 FROM document_processing_jobs n
+           WHERE n.document_id = j.document_id AND n.id <> j.id AND n.created_at > j.created_at
+         )
+       FOR UPDATE OF j SKIP LOCKED
+     )
+     UPDATE document_processing_jobs j
+     SET worker_id = $2,
+         locked_at = now(),
+         attempts = j.attempts + 1,
+         updated_at = now()
+     FROM free
+     WHERE j.id = free.id
+     RETURNING j.*`,
+    [jobId, workerId, env.MAX_PROCESSING_ATTEMPTS || 3],
+  );
+  return rows[0] || null;
+}
+
+/**
  * Lock a claimed job row for the rest of the caller's transaction. A live processing run
  * holds this lock until it commits or rolls back; stale-job recovery skips locked rows, so a
  * job is only ever recovered once its worker is really gone. Returns null if this worker no
@@ -115,12 +149,51 @@ async function updateJobStatus(client, jobId, { status = null, stage = null, err
   return rows[0] || null;
 }
 
+/**
+ * The four finalisation writes of a successful run as ONE statement (P1-4): mark the chunks
+ * embedded, set the document 'ready' (only if it was not deleted), complete the job and write the
+ * completion audit entry. Each data-modifying CTE runs under the caller's tenant transaction, so
+ * RLS (USING and WITH CHECK) applies to every sub-statement exactly as to the separate statements
+ * it replaces, and all of them commit or roll back together. The SET clauses are those of
+ * markChunksEmbedded, the worker's 'ready' UPDATE and updateJobStatus({ status/stage 'completed',
+ * finishedAt }). Returns how many document rows became 'ready' (0 = deleted while processing; the
+ * caller throws, which rolls every write back).
+ */
+async function completeProcessing(client, {
+  jobId, documentId, chunkIds, embeddingVersion, finishedAt, audit,
+}) {
+  const { rows } = await client.query(
+    `WITH ready AS (
+       UPDATE documents SET status = 'ready', updated_at = now()
+       WHERE id = $1 AND deleted_at IS NULL
+       RETURNING id
+     ), embedded AS (
+       UPDATE document_chunks
+       SET embedded_at = now(), embedding_version = $3, embedding_error = NULL, updated_at = now()
+       WHERE id = ANY($2::uuid[])
+     ), completed AS (
+       UPDATE document_processing_jobs
+       SET status = 'completed', stage = 'completed', finished_at = $5, locked_at = NULL, updated_at = now()
+       WHERE id = $4
+     ), audited AS (
+       INSERT INTO audit_logs (organization_id, actor_id, action, resource_id, metadata)
+       VALUES ($6, $7, 'DOCUMENT_PROCESSING_COMPLETED', $8, $9)
+     )
+     SELECT count(*)::int AS ready_count FROM ready`,
+    [documentId, chunkIds, embeddingVersion, jobId, finishedAt,
+      audit.organizationId, audit.actorId, audit.resourceId, audit.metadata],
+  );
+  return rows[0].ready_count;
+}
+
 module.exports = {
+  completeProcessing,
   createJob,
   findById,
   findByDocumentId,
   getLatestByDocumentId,
   claimJob,
+  reclaimAbandonedJob,
   lockForProcessing,
   updateJobStatus,
 };

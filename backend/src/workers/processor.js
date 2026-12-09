@@ -17,6 +17,7 @@ const logger = require('../observability/logger');
 const { metrics, safe, secondsSince } = require('../observability/metrics');
 const jobPerf = require('../observability/job-perf');
 const { timed } = jobPerf;
+const { isClaimable, claimForDelivery } = require('./job-claim');
 
 /** Metrics only — never throws. Also sets the outcome on the per-job performance summary. */
 const recordJob = (outcome, start) => safe(() => {
@@ -74,7 +75,7 @@ class DocumentProcessor {
   }
 
   async _processJob(payload, controls) {
-    const { ack, nack, retry, headers = {} } = controls;
+    const { ack, nack, retry, headers = {}, redelivered = false } = controls;
     const { jobId, documentId, organizationId: queueOrgId } = payload;
 
     if (!jobId || !documentId) {
@@ -96,10 +97,23 @@ class DocumentProcessor {
     }
     const claimedOrgId = queueOrgId.toLowerCase();
 
+    // Steps 1 + 2 share ONE tenant transaction (P1-3): look up the job, run every check below on it,
+    // and only if all pass claim it with the same conditional UPDATE as before. A failure before the
+    // claim UPDATE is sent (connect, preamble, lookup, or COMMIT of a check-only transaction) keeps the
+    // lookup retry/dead-letter handling; a failure from the claim UPDATE on propagates, as before.
     let job;
+    let claimedJob = null;
+    let reclaimed = false;
+    let claimStarted = false;
     try {
-      job = await timed('lookup', () => withTenantTransaction(claimedOrgId, client => jobRepo.findById(client, jobId)));
+      ({ job, claimedJob, reclaimed } = await timed('lookupClaim', () => withTenantTransaction(claimedOrgId, async (client) => {
+        const found = await jobRepo.findById(client, jobId);
+        if (!isClaimable(found, claimedOrgId, documentId)) return { job: found, claimedJob: null, reclaimed: false };
+        claimStarted = true;
+        return { job: found, ...await claimForDelivery(client, found, { jobId, workerId: this.workerId, redelivered }) };
+      })));
     } catch (err) {
+      if (claimStarted) throw err;
       // Bounded: after JOB_LOOKUP_MAX_ATTEMPTS the delivery is dead-lettered (never dropped).
       // The job row itself is left to stale-job recovery once the database is back.
       const lookupAttempt = (Number(headers[LOOKUP_ATTEMPTS_HEADER]) || 0) + 1;
@@ -143,8 +157,8 @@ class DocumentProcessor {
       return ack();
     }
 
-    // Step 2: Claim the job atomically (single conditional UPDATE, now under the job's tenant)
-    const claimedJob = await timed('claim', () => withTenantTransaction(trustedOrgId, client => jobRepo.claimJob(client, jobId, this.workerId)));
+    // Step 2: the job was claimed atomically above (single conditional UPDATE under the job's
+    // tenant, committed before processing starts); null means another delivery owns it.
     if (!claimedJob) {
       console.log(`ℹ️ Job ${jobId} already claimed or in progress by another worker.`);
       recordJob('skipped');
@@ -154,6 +168,11 @@ class DocumentProcessor {
     const currentAttempt = claimedJob.attempts;
     const maxAttempts = claimedJob.max_attempts || env.MAX_PROCESSING_ATTEMPTS || 3;
     jobPerf.annotate('attempt', currentAttempt);
+    if (reclaimed) {
+      jobPerf.annotate('reclaimed', 1);
+      safe(() => metrics.processingJobsRecovered.inc({ outcome: 'reclaimed' }));
+      logger.info('worker.job.reclaimed', { attempt: currentAttempt }); // previous run is gone (row lock free)
+    }
 
     console.log(`🚀 [${this.workerId}] Processing Job ${jobId} for Doc ${documentId} (Attempt ${currentAttempt}/${maxAttempts})`);
 
@@ -251,7 +270,7 @@ class DocumentProcessor {
 
         // Persist chunks atomically (delete old chunks for idempotency, then bulk insert)
         jobPerf.startStage('chunkPersist');
-        await chunkRepo.deleteByDocumentId(client, documentId);
+        const replacedChunks = await chunkRepo.deleteByDocumentId(client, documentId);
         const insertedChunks = await chunkRepo.insertChunks(client, {
           organizationId: trustedOrgId,
           documentId,
@@ -270,10 +289,41 @@ class DocumentProcessor {
         // discarded on rollback), so they cost two round trips and changed nothing observable.
         console.log(`[${this.workerId}] [Embedding] Starting embedding generation for ${insertedChunks.length} chunks (Doc ${documentId})...`);
 
+        // Chunks were re-inserted with fresh IDs: drop this document's previous vectors so a
+        // reprocess/retry never leaves stale points competing for top-k slots.
+        const deleteOldVectors = () => qdrantService.deleteByDocument({
+          organizationId: trustedOrgId,
+          documentId,
+          collectionName: env.QDRANT_COLLECTION,
+        });
+        // P2-1: when the document had NO committed chunks (first upload, or a retry after a rolled-back
+        // attempt), any vectors it has are orphans no query can use (retrieval keeps only hits whose
+        // chunk row exists), so they are deleted while the embeddings are generated. A reprocess of a
+        // document with live chunks keeps the sequential order, so its searchable vectors are not
+        // removed any earlier than before. Either way every delete completes before the first upsert.
+        let earlyDelete = null;
+        if (replacedChunks === 0) {
+          jobPerf.startStage('qdrantDelete');
+          earlyDelete = deleteOldVectors().then(
+            () => { jobPerf.endStage('qdrantDelete'); },
+            (err) => { jobPerf.failStage('qdrantDelete'); throw err; },
+          );
+          earlyDelete.catch(() => {}); // awaited below; never an unhandled rejection meanwhile
+        }
+        jobPerf.annotate('qdrantDeleteOverlapped', earlyDelete ? 1 : 0);
+
         const chunkTexts = insertedChunks.map(c => c.content);
         stageStart = process.hrtime.bigint();
-        // "embed", not "embedding": the logger redacts field names containing "embedding".
-        const embeddings = await timed('embed', () => embeddingService.embedTexts(chunkTexts));
+        let embeddings;
+        try {
+          // "embed", not "embedding": the logger redacts field names containing "embedding".
+          embeddings = await timed('embed', () => embeddingService.embedTexts(chunkTexts));
+        } catch (embedErr) {
+          // Never leave a delete in flight behind a failed attempt: landing late, it could remove
+          // vectors written by this job's next attempt.
+          if (earlyDelete) await earlyDelete.catch(() => {});
+          throw embedErr;
+        }
         console.log(`[${this.workerId}] [Embedding] Generated ${embeddings.length} embeddings successfully.`);
         recordStage('embedding', stageStart);
 
@@ -281,13 +331,8 @@ class DocumentProcessor {
         console.log(`[${this.workerId}] [Qdrant] Indexing ${insertedChunks.length} vectors into collection '${env.QDRANT_COLLECTION}'...`);
         stageStart = process.hrtime.bigint();
 
-        // Chunks were re-inserted with fresh IDs: drop this document's previous vectors so a
-        // reprocess/retry never leaves stale points competing for top-k slots.
-        await timed('qdrantDelete', () => qdrantService.deleteByDocument({
-          organizationId: trustedOrgId,
-          documentId,
-          collectionName: env.QDRANT_COLLECTION,
-        }));
+        if (earlyDelete) await earlyDelete; // a failed delete fails the attempt, as before
+        else await timed('qdrantDelete', deleteOldVectors);
 
         const points = insertedChunks.map((chunk, idx) => ({
           id: chunk.id, // Deterministic point ID = chunk UUID
@@ -315,41 +360,34 @@ class DocumentProcessor {
         jobPerf.annotate('upsertMaxBatchBytes', upsert && upsert.maxBatchBytes);
         console.log(`[${this.workerId}] [Qdrant] Successfully indexed ${points.length} vectors for Doc ${documentId}.`);
 
-        // Mark chunks as embedded in PostgreSQL
+        // Finalise in ONE statement (P1-4), inside the tenant transaction: chunks embedded, document
+        // 'ready' (unless it was deleted while we were working), job 'completed', and the audit
+        // entry — same values as the four separate statements this replaces.
         jobPerf.startStage('finalUpdate');
-        await chunkRepo.markChunksEmbedded(client, insertedChunks.map(c => c.id), embeddingVersion);
-
-        // Update document status to 'ready' — unless it was deleted while we were working
-        const readyRes = await client.query(
-          "UPDATE documents SET status = 'ready', updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
-          [documentId]
-        );
-        if (readyRes.rowCount === 0) {
+        const readyCount = await jobRepo.completeProcessing(client, {
+          jobId,
+          documentId,
+          chunkIds: insertedChunks.map(c => c.id),
+          embeddingVersion,
+          finishedAt: new Date(),
+          audit: {
+            organizationId: trustedOrgId,
+            actorId: doc.uploaded_by,
+            resourceId: documentId,
+            metadata: {
+              jobId,
+              workerId: this.workerId,
+              chunkCount: chunks.length,
+              vectorCount: points.length,
+              numPages: extractedData.numPages,
+              durationMs: Date.now() - new Date(claimedJob.started_at || Date.now()).getTime(),
+            },
+          },
+        });
+        if (readyCount === 0) {
+          // Throwing rolls back every write of this run, including the completion above.
           throw new Error(`Document ${documentId} not found or has been deleted.`);
         }
-
-        // Update job status to 'completed'
-        await jobRepo.updateJobStatus(client, jobId, {
-          status: 'completed',
-          stage: 'completed',
-          finishedAt: new Date(),
-        });
-
-        // Audit log
-        await auditRepo.log({
-          organizationId: trustedOrgId,
-          actorId: doc.uploaded_by,
-          action: 'DOCUMENT_PROCESSING_COMPLETED',
-          resourceId: documentId,
-          metadata: {
-            jobId,
-            workerId: this.workerId,
-            chunkCount: chunks.length,
-            vectorCount: points.length,
-            numPages: extractedData.numPages,
-            durationMs: Date.now() - new Date(claimedJob.started_at || Date.now()).getTime(),
-          },
-        }, client); // inside the tenant transaction: commits with the completed status
         jobPerf.endStage('finalUpdate');
       }));
 

@@ -21,6 +21,7 @@ class CloudflareEmbeddingProvider {
     this.dimension = config.dimension || env.CLOUDFLARE_EMBEDDING_DIMENSION;
     this.pooling = config.pooling || env.CLOUDFLARE_EMBEDDING_POOLING;
     this.batchSize = config.batchSize || env.CLOUDFLARE_EMBEDDING_BATCH_SIZE;
+    this.concurrency = config.concurrency || env.CLOUDFLARE_EMBEDDING_CONCURRENCY;
     this.maxTextLength = config.maxTextLength || env.CLOUDFLARE_EMBEDDING_MAX_CHARS;
     if (!Number.isInteger(this.dimension) || this.dimension < 1) {
       throw new Error('CLOUDFLARE_EMBEDDING_DIMENSION must be a positive integer.');
@@ -104,7 +105,7 @@ class CloudflareEmbeddingProvider {
    * input order. All inputs are validated before any request is sent.
    * @returns {Promise<number[][]>}
    */
-  async embedTexts(texts, { concurrency = 2 } = {}) {
+  async embedTexts(texts, { concurrency = this.concurrency } = {}) {
     if (!Array.isArray(texts)) {
       throw new Error('embedTexts expects an array of strings.');
     }

@@ -74,7 +74,7 @@ const m = {
   // ── Document processing ─────────────────────────────────────────────────
   processingJobs: counter('document_processing_jobs_total', 'Processing jobs by outcome', ['outcome']),
   processingJobsRecovered: counter('document_processing_jobs_recovered_total',
-    'Abandoned processing jobs handled by stale-job recovery, by outcome (requeued, failed, superseded)', ['outcome']),
+    'Abandoned processing jobs handled by stale-job recovery or re-claimed on redelivery, by outcome (requeued, failed, superseded, reclaimed)', ['outcome']),
   processingDuration: histogram('document_processing_duration_seconds', 'End-to-end job processing time', ['outcome'], SLOW_BUCKETS),
   processingStageDuration: histogram('document_processing_stage_duration_seconds', 'Processing time per pipeline stage', ['stage'], SLOW_BUCKETS),
   processingInProgress: gauge('document_processing_in_progress', 'Jobs currently being processed'),
@@ -104,6 +104,14 @@ const m = {
   llmRequests: counter('llm_requests_total', 'LLM generation calls', ['mode', 'status']),
   llmDuration: histogram('llm_request_duration_seconds', 'LLM generation latency', ['mode'], SLOW_BUCKETS),
   llmStreamsActive: gauge('llm_streams_active', 'LLM streaming generations in progress'),
+  // Phase 3.6 / 3.9: first-token latency and the chat stages before it (no labels beyond enums).
+  llmTimeToFirstToken: histogram('llm_time_to_first_token_seconds',
+    'Streaming LLM: provider request start to first token', [], SLOW_BUCKETS),
+  chatTimeToFirstToken: histogram('chat_time_to_first_token_seconds',
+    'Chat stream: request accepted (prepare start) to first token event, by whether context was found', ['context'], SLOW_BUCKETS),
+  chatStreamStageDuration: histogram('chat_stream_stage_duration_seconds',
+    'Chat stream stages before the first token: prepare (DB) and grounding (embed + search + RLS check + context)', ['stage'], SLOW_BUCKETS),
+  llmFinish: counter('llm_finish_total', 'Completed LLM generations by finish reason (stop, length, other)', ['mode', 'reason']),
 
   // ── AI provider transport (Cloudflare Workers AI REST) ──────────────────
   // operation: embedding | llm_sync | llm_stream; kind: bounded CloudflareAIError kinds

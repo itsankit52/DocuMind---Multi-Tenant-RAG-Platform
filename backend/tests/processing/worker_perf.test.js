@@ -19,8 +19,11 @@ let emptyPdf;
 const processor = new DocumentProcessor('perf-test-worker');
 
 // After P1-2: the two stage UPDATEs are gone and the document UPDATE + SELECT is one UPDATE ... RETURNING (was 25: select 6, update 7)
-const SUCCESS_OPS = { begin: 3, set: 3, select: 5, update: 5, insert: 2, delete: 1, commit: 3 };
-const SUCCESS_STAGES = ['lookupMs', 'claimMs', 'processingTransactionMs', 'prepareMs', 'downloadMs', 'extractionMs',
+// P1-1: each transaction's preamble (BEGIN; SET LOCAL ROLE; set_config) is one round trip, counted as 'begin'
+// P1-3: lookup and claim share one transaction ('lookupClaim'), so a job has 2 transactions, not 3
+// P1-4: chunks embedded + document ready + job completed + audit are one WITH statement
+const SUCCESS_OPS = { begin: 2, select: 2, update: 2, insert: 1, delete: 1, with: 1, commit: 2 };
+const SUCCESS_STAGES = ['lookupClaimMs', 'processingTransactionMs', 'prepareMs', 'downloadMs', 'extractionMs',
   'chunkingMs', 'chunkPersistMs', 'collectionCheckMs', 'embedMs', 'qdrantDeleteMs',
   'qdrantUpsertMs', 'finalUpdateMs'];
 
@@ -73,7 +76,7 @@ afterAll(async () => {
 });
 
 describe('worker.job.performance summary', () => {
-  test('successful job: one summary, 22 statements, every stage timed, outcome unchanged', async () => {
+  test('successful job: one summary, 11 statements, every stage timed, outcome unchanged', async () => {
     const { doc, job, key, payload } = await queuedJob(samplePdf);
     const { summaries, settled } = await processWithPerf(payload);
 
@@ -85,7 +88,7 @@ describe('worker.job.performance summary', () => {
 
     expect(summaries).toHaveLength(1);
     const s = summaries[0];
-    expect(s).toMatchObject({ event: 'worker.job.performance', jobId: job.id, status: 'completed', postgresStatements: 22 });
+    expect(s).toMatchObject({ event: 'worker.job.performance', jobId: job.id, status: 'completed', postgresStatements: 11 });
     expect(s.postgresByOperation).toEqual(SUCCESS_OPS);
     expect(Object.keys(s.stages).sort()).toEqual([...SUCCESS_STAGES].sort());
     for (const v of Object.values(s.stages)) expect(v).toBeGreaterThanOrEqual(0);
@@ -96,7 +99,7 @@ describe('worker.job.performance summary', () => {
     const inner = ['prepareMs', 'downloadMs', 'extractionMs', 'chunkingMs', 'chunkPersistMs', 'embedMs', 'qdrantDeleteMs', 'qdrantUpsertMs', 'finalUpdateMs']
       .reduce((sum, k) => sum + s.stages[k], 0);
     expect(s.stages.processingTransactionMs).toBeGreaterThanOrEqual(inner - 1);
-    expect(s.durationMs).toBeGreaterThanOrEqual(s.stages.processingTransactionMs + s.stages.lookupMs + s.stages.claimMs - 1);
+    expect(s.durationMs).toBeGreaterThanOrEqual(s.stages.processingTransactionMs + s.stages.lookupClaimMs - 1);
     expect(s.postgresTimeMs).toBeLessThanOrEqual(s.durationMs);
     // start + one sample per stage end + end
     expect(s.memory.samples).toBe(Object.keys(s.stages).length + 2);
@@ -111,14 +114,14 @@ describe('worker.job.performance summary', () => {
     expect(jobPerf.current()).toBeUndefined();
   });
 
-  test('duplicate delivery of a completed job: lookup only (5 statements)', async () => {
+  test('duplicate delivery of a completed job: lookup only (3 statements)', async () => {
     const { payload } = await queuedJob(samplePdf);
     await processWithPerf(payload);
     const { summaries, settled } = await processWithPerf(payload);
     expect(settled).toEqual(['ack']);
     expect(summaries).toHaveLength(1);
-    expect(summaries[0]).toMatchObject({ status: 'duplicate', postgresStatements: 5 });
-    expect(Object.keys(summaries[0].stages)).toEqual(['lookupMs']);
+    expect(summaries[0]).toMatchObject({ status: 'duplicate', postgresStatements: 3 });
+    expect(Object.keys(summaries[0].stages)).toEqual(['lookupClaimMs']);
   });
 
   test('transient failure: failed stage recorded, rollback counted, retry path unchanged', async () => {
@@ -134,8 +137,8 @@ describe('worker.job.performance summary', () => {
       expect(s.stages).toHaveProperty('downloadMs');
       expect(s.stages).toHaveProperty('retryStatusUpdateMs');
       expect(s.stages).not.toHaveProperty('embedMs');
-      // lookup 5 + claim 5 + tx (BEGIN, SET, set_config, lock, UPDATE doc RETURNING, ROLLBACK) 6 + retry tx 5
-      expect(s.postgresStatements).toBe(21);
+      // lookup+claim 4 + tx (preamble, lock, UPDATE doc RETURNING, ROLLBACK) 4 + retry tx 3
+      expect(s.postgresStatements).toBe(11);
       expect(s.postgresByOperation.rollback).toBe(1);
     } finally {
       minioSpy.mockRestore();
@@ -173,7 +176,7 @@ describe('worker.job.performance summary', () => {
       expect(summaries.map(s => s.jobId).sort()).toEqual([one.job.id, two.job.id].sort());
       for (const s of summaries) {
         expect(s.status).toBe('completed');
-        expect(s.postgresStatements).toBe(22);
+        expect(s.postgresStatements).toBe(11);
         expect(s.postgresByOperation).toEqual(SUCCESS_OPS);
       }
     } finally {

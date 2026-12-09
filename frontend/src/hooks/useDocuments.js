@@ -1,7 +1,8 @@
 /**
  * Documents for the active organization, with status polling while any document is
  * queued/processing. Polling uses the existing list endpoint (one request per tick),
- * stops when nothing is pending, backs off on errors, and is cleared on unmount.
+ * stops when nothing is pending, pauses while the tab is hidden, backs off on errors, and is
+ * cleared on unmount.
  *
  * Pages are fetched with the backend's page/limit pagination; "load more" appends the next
  * page and a reload/poll refreshes every page loaded so far. Switching organization resets
@@ -102,6 +103,16 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     clearTimer();
     const pending = documents.some(d => isDocumentPending(d.status));
     if (!pending || pollErrors.current >= MAX_POLL_ERRORS) return undefined;
+    // Phase 3.8: no polling in a hidden tab; one refresh as soon as it is visible again
+    if (typeof document !== 'undefined' && document.hidden) {
+      const onVisible = () => {
+        if (document.hidden) return;
+        document.removeEventListener('visibilitychange', onVisible);
+        load({ silent: true });
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => document.removeEventListener('visibilitychange', onVisible);
+    }
     const delay = Math.min(pollIntervalMs * 2 ** pollErrors.current, MAX_POLL_INTERVAL_MS);
     timer.current = setTimeout(async () => {
       const docs = await load({ silent: true });
