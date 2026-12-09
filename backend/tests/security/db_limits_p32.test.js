@@ -14,7 +14,7 @@ const { Client } = require('pg');
 const supertest = require('supertest');
 const app = require('../../src/app');
 const env = require('../../src/config/env');
-const { pool, poolOptionsFor } = require('../../src/db');
+const { pool, poolOptionsFor, DEFAULT_IDLE_TIMEOUT_MS } = require('../../src/db');
 const { withTenantTransaction, combinedPreamble, transactionLimitStatements } = require('../../src/db/transaction');
 const AppError = require('../../src/utils/AppError');
 const { createErrorHandler } = require('../../src/middleware/error-handler');
@@ -107,6 +107,59 @@ describe('configuration (pure)', () => {
     expect(poolOptionsFor('worker', cfg).application_name).toBe('documind-worker');
     expect(pool.options.connectionTimeoutMillis).toBe(env.DB_POOL_CONNECTION_TIMEOUT_MS);
     expect(pool.options.keepAlive).toBe(true);
+  });
+
+  test('Phase 4.2: idle timeout by role — API keeps 10 s, worker 30 s, an explicit value wins for both', () => {
+    const cfg = { DATABASE_URL: 'postgres://u@h/db', DATABASE_POOL_MAX: 7, DB_POOL_CONNECTION_TIMEOUT_MS: 1234 };
+    expect(poolOptionsFor(undefined, cfg).idleTimeoutMillis).toBe(10000);
+    expect(poolOptionsFor('api', cfg).idleTimeoutMillis).toBe(10000);
+    expect(poolOptionsFor('worker', cfg).idleTimeoutMillis).toBe(30000);
+    expect(DEFAULT_IDLE_TIMEOUT_MS).toEqual({ api: 10000, worker: 30000 });
+    const explicit = { ...cfg, DB_POOL_IDLE_TIMEOUT_MS: 45000 };
+    expect(poolOptionsFor(undefined, explicit).idleTimeoutMillis).toBe(45000);
+    expect(poolOptionsFor('worker', explicit).idleTimeoutMillis).toBe(45000);
+    // 0 is a valid explicit value (pg: never close idle clients), not "unset"
+    expect(poolOptionsFor('worker', { ...cfg, DB_POOL_IDLE_TIMEOUT_MS: 0 }).idleTimeoutMillis).toBe(0);
+    // This (API-role) test process: setting unset -> unchanged pg default
+    expect(env.DB_POOL_IDLE_TIMEOUT_MS).toBeUndefined();
+    expect(pool.options.idleTimeoutMillis).toBe(10000);
+  });
+
+  test('Phase 4.2: DB_POOL_IDLE_TIMEOUT_MS / WORKER_READY_DB_TIMEOUT_MS parsing and validation', () => {
+    // Load env.js in isolation with overrides; an invalid value makes it call process.exit(1).
+    const load = (overrides) => {
+      const saved = {};
+      for (const k of Object.keys(overrides)) { saved[k] = process.env[k]; }
+      const exit = jest.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit ${code}`); });
+      const err = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        for (const [k, v] of Object.entries(overrides)) {
+          if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        }
+        let loaded;
+        jest.isolateModules(() => { loaded = require('../../src/config/env'); });
+        return loaded;
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        }
+        exit.mockRestore();
+        err.mockRestore();
+      }
+    };
+    const unset = { DB_POOL_IDLE_TIMEOUT_MS: undefined, WORKER_READY_DB_TIMEOUT_MS: undefined };
+    expect(load(unset)).toMatchObject({ WORKER_READY_DB_TIMEOUT_MS: 5000, HEALTH_CHECK_TIMEOUT_MS: env.HEALTH_CHECK_TIMEOUT_MS });
+    expect(load(unset).DB_POOL_IDLE_TIMEOUT_MS).toBeUndefined();
+    expect(load({ DB_POOL_IDLE_TIMEOUT_MS: '' }).DB_POOL_IDLE_TIMEOUT_MS).toBeUndefined(); // empty line in .env
+    expect(load({ DB_POOL_IDLE_TIMEOUT_MS: '45000' }).DB_POOL_IDLE_TIMEOUT_MS).toBe(45000);
+    expect(load({ DB_POOL_IDLE_TIMEOUT_MS: '0' }).DB_POOL_IDLE_TIMEOUT_MS).toBe(0);
+    expect(load({ WORKER_READY_DB_TIMEOUT_MS: '4000' }).WORKER_READY_DB_TIMEOUT_MS).toBe(4000);
+    for (const bad of ['abc', '-1', '1.5', '3600001']) {
+      expect(() => load({ DB_POOL_IDLE_TIMEOUT_MS: bad })).toThrow('exit 1');
+    }
+    for (const bad of ['abc', '50', '60001']) {
+      expect(() => load({ WORKER_READY_DB_TIMEOUT_MS: bad })).toThrow('exit 1');
+    }
   });
 
   test('defaults are 10 s pool wait, 15 s statement, 5 s lock, 60 s idle-in-transaction', () => {

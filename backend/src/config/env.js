@@ -24,6 +24,12 @@ const envSchema = zod.object({
   // Phase 3.2 (H3/H4) bounds, in milliseconds; 0 switches a bound off.
   // Wait for a free pooled connection (API and worker) before failing with 503.
   DB_POOL_CONNECTION_TIMEOUT_MS: intVar('10000', 0, 600000),
+  // Phase 4.2: how long an idle pooled connection is kept before it is closed (0 = never).
+  // Unset = role default (src/db: API 10000, pg's own default; worker 30000, longer than its
+  // 15 s health-check / outbox-relay cadence so one connection stays warm).
+  DB_POOL_IDLE_TIMEOUT_MS: zod.string().optional()
+    .transform(v => (v === undefined || v.trim() === '' ? undefined : Number(v)))
+    .pipe(zod.number().int().min(0).max(3600000).optional()),
   // Transaction-local limits for API tenant transactions only (the worker's job transaction is
   // deliberately long-lived and never gets them).
   DB_API_STATEMENT_TIMEOUT_MS: intVar('15000', 0, 3600000),
@@ -131,6 +137,8 @@ const envSchema = zod.object({
   LOG_FORMAT: zod.enum(['json', 'pretty']).default('json'),
   WORKER_METRICS_PORT: zod.string().transform(Number).prefault('9464'),
   HEALTH_CHECK_TIMEOUT_MS: zod.string().transform(Number).prefault('2000'),
+  // Phase 4.2: the worker's /health/ready PostgreSQL check (the API keeps HEALTH_CHECK_TIMEOUT_MS).
+  WORKER_READY_DB_TIMEOUT_MS: intVar('5000', 100, 60000),
   QDRANT_TIMEOUT_MS: zod.string().transform(Number).prefault('30000'),
   JOB_LOCK_TIMEOUT_MINUTES: zod.string().transform(Number).prefault('30'),
   OUTBOX_RELAY_INTERVAL_MS: zod.string().transform(Number).prefault('15000'),

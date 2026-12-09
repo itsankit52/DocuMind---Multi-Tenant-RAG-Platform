@@ -19,7 +19,11 @@ const startedAt = Date.now();
 function withTimeout(promise, ms) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`check timed out after ${ms}ms`)), ms);
+    timer = setTimeout(() => {
+      const err = new Error(`check timed out after ${ms}ms`);
+      err.code = 'HEALTH_CHECK_TIMEOUT'; // lets callers tell a timeout from a dependency error
+      reject(err);
+    }, ms);
     if (timer.unref) timer.unref();
   });
   return Promise.race([Promise.resolve().then(() => promise), timeout]).finally(() => clearTimeout(timer));

@@ -20,11 +20,25 @@ function connectionStringFor(processRole, config) {
  * per-process application_name for pg_stat_activity. All client-side or standard startup
  * parameters; compatible with Render PostgreSQL and Neon (direct or pooled).
  */
+/**
+ * Phase 4.2: idle connections are closed after DB_POOL_IDLE_TIMEOUT_MS, or by role when unset.
+ * The API keeps pg's own default (10 s). The worker keeps connections 30 s: its health check and
+ * outbox relay run every 15 s, so with 10 s every one of them paid a fresh TLS connection
+ * (~2 s to the remote database), which also made the 2 s readiness check flap.
+ */
+const DEFAULT_IDLE_TIMEOUT_MS = Object.freeze({ api: 10000, worker: 30000 });
+
+function idleTimeoutFor(processRole, config) {
+  if (Number.isInteger(config.DB_POOL_IDLE_TIMEOUT_MS)) return config.DB_POOL_IDLE_TIMEOUT_MS;
+  return processRole === 'worker' ? DEFAULT_IDLE_TIMEOUT_MS.worker : DEFAULT_IDLE_TIMEOUT_MS.api;
+}
+
 function poolOptionsFor(processRole, config) {
   return {
     connectionString: connectionStringFor(processRole, config),
     max: config.DATABASE_POOL_MAX,
     connectionTimeoutMillis: config.DB_POOL_CONNECTION_TIMEOUT_MS,
+    idleTimeoutMillis: idleTimeoutFor(processRole, config),
     keepAlive: true,
     keepAliveInitialDelayMillis: 30000,
     application_name: processRole === 'worker' ? 'documind-worker' : 'documind-api',
@@ -114,4 +128,5 @@ module.exports = {
   sqlOperation,
   connectionStringFor,
   poolOptionsFor,
+  DEFAULT_IDLE_TIMEOUT_MS,
 };
