@@ -7,6 +7,7 @@
 const env = require('../../src/config/env');
 const { pool } = require('../../src/db');
 const rabbitmqService = require('../../src/queue/rabbitmq.service');
+const minioService = require('../../src/storage/minio.service');
 const { relayPendingOutbox } = require('../../src/queue/outbox.relay');
 const { withPublishTimeout, PUBLISH_TIMEOUT_MS } = require('../../src/queue/publish-timeout');
 const { createTestPdf } = require('../fixtures/document.fixtures');
@@ -25,6 +26,8 @@ async function purgeTestQueues() {
 beforeAll(async () => {
   await h.truncateAll();
   org = await h.createOrgWithUsers('publish-timeout', ['admin']);
+  // A fresh MinIO (CI) has no bucket until a suite creates it; don't depend on suite order.
+  await minioService.ensureBucketExists();
   await rabbitmqService.connect();
   await purgeTestQueues();
 });

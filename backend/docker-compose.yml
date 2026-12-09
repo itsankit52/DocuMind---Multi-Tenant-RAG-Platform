@@ -31,7 +31,9 @@ services:
       retries: 5
 
   minio:
-    image: quay.io/minio/minio:latest
+    # MinIO no longer publishes public images (Docker Hub repo removed, quay.io requires auth).
+    # Mirror of the official RELEASE.2025-09-07T16-13-09Z image (linux/amd64), pinned by digest.
+    image: ghcr.io/itsankit52/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
     container_name: documind-minio
     ports:
       - "127.0.0.1:9000:9000"

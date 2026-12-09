@@ -44,7 +44,11 @@ jobs:
       NODE_ENV: test
       # Tests TRUNCATE tables; tests/guard-test-db.js refuses any database not named *_test
       DATABASE_URL: postgresql://documind_admin:documind_password@localhost:5433/documind_test
-      REDIS_URL: redis://localhost:6379
+      # backend/docker-compose.yml publishes Redis on 6380; tests/guard-test-db.js refuses database 0,
+      # and tests/security/rate_limit_failure.test.js requires redis://127.0.0.1:<port>/15
+      REDIS_URL: redis://127.0.0.1:6380/15
+      # The suites send more chat messages per minute than the default limit of 20 (tests only)
+      CHAT_RATE_LIMIT: '100'
       JWT_ACCESS_SECRET: ci_only_access_secret_not_for_production_000
       JWT_REFRESH_SECRET: ci_only_refresh_secret_not_for_production_00
       COOKIE_SECRET: ci_only_cookie_secret_not_for_production_000
