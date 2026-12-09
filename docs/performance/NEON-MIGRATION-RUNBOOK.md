@@ -204,7 +204,14 @@ SELECT (SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace 
 SQL
 ```
 
-**6b. Run the migrations twice** with the unchanged `migrate.js`, from an empty folder:
+**6b. Run the migrations twice** with the unchanged `migrate.js`, from an empty folder.
+
+> **Neon password policy (found during the 2026-12-09 cutover):** Neon's control plane rejects weak role passwords, so migration 002 (`CREATE ROLE documind_app WITH LOGIN PASSWORD 'app_password'`) fails and rolls back on a fresh Neon database. First pre-create the role in its final state; 002's `IF NOT EXISTS` then skips the `CREATE` and still applies its grants, and 008 keeps it `NOLOGIN`:
+> ```bash
+> echo "CREATE ROLE documind_app NOLOGIN;" | neon_sql
+> ```
+
+
 ```bash
 mkdir -p /c/Users/ankit/neon-migrate && cd /c/Users/ankit/neon-migrate
 node --env-file=C:/Users/ankit/OneDrive/Desktop/DocuMind/backend/.env.migration C:/Users/ankit/OneDrive/Desktop/DocuMind/backend/migrate.js   # applied 17/17, RLS verification 8 forced
