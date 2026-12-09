@@ -23,14 +23,8 @@ class UserRepository {
     const { rows } = await pool.query('SELECT password_hash FROM users WHERE id = $1', [id]);
     return rows[0] ? rows[0].password_hash : null;
   }
-
-  async create({ email, passwordHash, fullName }) {
-    const { rows } = await pool.query(
-      'INSERT INTO users (email, password_hash, full_name) VALUES ($1, $2, $3) RETURNING id, email, full_name, status, created_at',
-      [email, passwordHash, fullName]
-    );
-    return rows[0];
-  }
+  // No create(): password accounts are created only from a verified email link
+  // (src/auth/email-verification.js, Phase 5.2).
 }
 
 module.exports = new UserRepository();

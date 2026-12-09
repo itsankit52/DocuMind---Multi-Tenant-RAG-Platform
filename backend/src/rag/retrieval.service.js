@@ -16,7 +16,27 @@ const { withTenantTransaction } = require('../db/transaction');
 const AppError = require('../utils/AppError');
 const logger = require('../observability/logger');
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_SCOPED_DOCUMENTS = 20;
+
 class RetrievalService {
+  /**
+   * Phase 5.4: optional per-question document scope. undefined/null/[] → the whole organization.
+   * Returns a de-duplicated, lower-cased id list or null. Ownership is enforced by the filters
+   * below and by RLS: another organization's id simply matches nothing.
+   */
+  validateDocumentScope(documentIds) {
+    if (documentIds === undefined || documentIds === null) return null;
+    if (!Array.isArray(documentIds) || !documentIds.every(id => typeof id === 'string' && UUID_RE.test(id))) {
+      throw new AppError('documentIds must be a list of document ids.', 400);
+    }
+    const ids = [...new Set(documentIds.map(id => id.toLowerCase()))];
+    if (ids.length > MAX_SCOPED_DOCUMENTS) {
+      throw new AppError(`Select at most ${MAX_SCOPED_DOCUMENTS} documents.`, 400);
+    }
+    return ids.length > 0 ? ids : null;
+  }
+
   /**
    * Validates user question string.
    */
@@ -41,16 +61,17 @@ class RetrievalService {
   /**
    * Retrieve relevant document chunks for a question under strict tenant context.
    *
-   * @param {object} params - { organizationId, question, topK, scoreThreshold, stats }
+   * @param {object} params - { organizationId, question, topK, scoreThreshold, documentIds, stats }
    *   `stats` (optional, Phase 4.5 P1) receives stage timings and counts — numbers only.
    * @returns {Promise<Array<object>>} - List of verified chunk objects with similarity scores
    */
-  async retrieveContext({ organizationId, question, topK, scoreThreshold, stats }) {
+  async retrieveContext({ organizationId, question, topK, scoreThreshold, documentIds, stats }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required for retrieval.', 403);
     }
 
     const validatedQuestion = this.validateQuestion(question);
+    const scope = this.validateDocumentScope(documentIds);
     const k = Math.min(Math.max(1, topK || env.RAG_TOP_K || 5), 50); // Clamp between 1 and 50
     const threshold = scoreThreshold !== undefined ? scoreThreshold : (env.RAG_SCORE_THRESHOLD || 0.0);
 
@@ -81,7 +102,13 @@ class RetrievalService {
         vector: queryVector,
         organizationId,
         limit: k * 2, // Fetch extra to allow post-filtering
-        filter: { must: [{ key: 'embedding_version', match: { value: embeddingService.version } }] },
+        filter: {
+          must: [
+            { key: 'embedding_version', match: { value: embeddingService.version } },
+            // Phase 5.4: question scoped to selected documents (document_id is payload-indexed)
+            ...(scope ? [{ key: 'document_id', match: { any: scope } }] : []),
+          ],
+        },
         // Phase 3.4: only id + score are used (point id = chunk UUID; content and metadata come
         // from the PostgreSQL cross-check under RLS), so the payload is not transferred.
         withPayload: false,
@@ -139,6 +166,7 @@ class RetrievalService {
           continue;
         }
 
+        if (scope && !scope.includes(String(row.document_id).toLowerCase())) continue; // defense in depth
         const score = scoreMap.get(row.chunk_id) || 0;
         safeChunks.push({
           chunkId: row.chunk_id,

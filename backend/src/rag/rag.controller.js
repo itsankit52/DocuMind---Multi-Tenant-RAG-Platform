@@ -19,7 +19,7 @@ router.post(
   checkRole(['admin', 'member', 'viewer']),
   async (req, res, next) => {
     try {
-      const { question, topK, scoreThreshold } = req.body;
+      const { question, topK, scoreThreshold, documentIds } = req.body;
 
       if (!question || typeof question !== 'string' || question.trim().length === 0) {
         throw new AppError('Question is required and must be a non-empty string.', 400);
@@ -35,6 +35,7 @@ router.post(
         question: question.trim(),
         topK: topK ? Number(topK) : undefined,
         scoreThreshold: scoreThreshold !== undefined ? Number(scoreThreshold) : undefined,
+        documentIds, // Phase 5.4: optional scope, validated in retrieval.service
       });
 
       res.status(200).json({

@@ -24,6 +24,7 @@ const AppError = require('../utils/AppError');
 const authMiddleware = require('../middleware/auth');
 const rateLimiter = require('../middleware/rate-limiter');
 const authService = require('./auth.service');
+const securityEvents = require('./security-events');
 const google = require('./google.oauth');
 const oauthState = require('./oauth-state');
 const googleService = require('./google.service');
@@ -128,11 +129,13 @@ router.get('/callback', googleRateLimiter, async (req, res, next) => {
 
     if (record.intent === 'link') {
       await googleService.linkGoogleAccount(record.userId, identity);
+      await securityEvents.record(record.userId, 'GOOGLE_LINKED', { req });
       return res.redirect(302, completionUrl({ status: 'linked' }));
     }
 
     const { user, created } = await googleService.signInWithGoogle(identity);
     setSessionCookies(res, await authService.generateTokens(user));
+    await securityEvents.record(user.id, 'GOOGLE_SIGN_IN', { req, metadata: { newAccount: Boolean(created) } });
     return res.redirect(302, completionUrl({ status: created ? 'signed_up' : 'signed_in' }));
   } catch (err) {
     if (err instanceof google.GoogleAuthError) return fail(err.code);

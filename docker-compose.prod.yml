@@ -189,7 +189,7 @@ services:
   # ── Application ─────────────────────────────────────────────────────────────
   # One-shot schema migration (tracked, transactional, advisory-locked). Runs as the owner role.
   migrate:
-    build: { context: ./backend, target: api }
+    build: { context: ./backend, target: api, args: { GIT_COMMIT: "${GIT_COMMIT:-unknown}" } }
     image: documind-api:${IMAGE_TAG:-latest}
     restart: "no"
     command: ["node", "migrate.js"]
@@ -208,7 +208,7 @@ services:
     logging: *logging
 
   api:
-    build: { context: ./backend, target: api }
+    build: { context: ./backend, target: api, args: { GIT_COMMIT: "${GIT_COMMIT:-unknown}" } }
     image: documind-api:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment: *backend-env
@@ -227,7 +227,7 @@ services:
     logging: *logging
 
   worker:
-    build: { context: ./backend, target: worker }
+    build: { context: ./backend, target: worker, args: { GIT_COMMIT: "${GIT_COMMIT:-unknown}" } }
     image: documind-worker:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:

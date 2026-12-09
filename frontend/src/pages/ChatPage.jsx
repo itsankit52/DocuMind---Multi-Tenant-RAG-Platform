@@ -8,6 +8,7 @@ import { MessageContent } from '../components/MessageContent';
 import { CitationList } from '../components/CitationList';
 import { Alert, EmptyState, Spinner } from '../components/Feedback';
 import { formatTime } from '../utils/format';
+import { documentApi } from '../api/endpoints';
 import { Icon, LogoMark } from '../components/Icon';
 
 const MAX_QUESTION_LENGTH = Number(import.meta.env.VITE_MAX_QUESTION_LENGTH) || 1000;
@@ -31,7 +32,7 @@ export function ChatPage() {
     if (handledPending.current === location.key) return;
     handledPending.current = location.key;
     navigate(location.pathname, { replace: true, state: null });
-    chat.send(pendingQuestion);
+    chat.send(pendingQuestion, { documentIds: location.state?.pendingScope });
   }, [pendingQuestion, conversationId, chat.loading, chat.loadError, chat, location.key, location.pathname, navigate]);
 
   const createConversation = async (title) => {
@@ -57,11 +58,11 @@ export function ChatPage() {
     if (id === conversationId) navigate('/chat', { replace: true });
   };
 
-  const onSend = async (question) => {
-    if (conversationId) return chat.send(question);
+  const onSend = async (question, documentIds) => {
+    if (conversationId) return chat.send(question, { documentIds });
     const conv = await createConversation(question.slice(0, 60));
     if (!conv) return false;
-    navigate(`/chat/${conv.id}`, { state: { pendingQuestion: question } });
+    navigate(`/chat/${conv.id}`, { state: { pendingQuestion: question, pendingScope: documentIds } });
     return true;
   };
 
@@ -98,6 +99,7 @@ export function ChatPage() {
             <MessageList chat={chat} hasConversation={!!conversationId} />
             <AnswerAnnouncer messages={chat.messages} streaming={chat.streaming} />
             <Composer
+              organizationId={activeOrganization?.organization_id}
               onSend={onSend}
               onStop={chat.stop}
               streaming={chat.streaming}
@@ -205,8 +207,25 @@ const Message = memo(function Message({ message, onRetry, canRetry }) {
   );
 });
 
-function Composer({ onSend, onStop, streaming, disabled }) {
+/** Phase 5.4: ready documents of the organization, for the "Ask about" scope. Fails quietly. */
+function useReadyDocuments(organizationId) {
+  const [docs, setDocs] = useState([]);
+  useEffect(() => {
+    let live = true;
+    setDocs([]);
+    if (!organizationId) return undefined;
+    Promise.resolve().then(() => documentApi.list({ page: 1, limit: 50 }))
+      .then(r => live && setDocs((r?.documents || []).filter(d => d.status === 'ready')), () => {});
+    return () => { live = false; };
+  }, [organizationId]);
+  return docs;
+}
+
+function Composer({ organizationId, onSend, onStop, streaming, disabled }) {
   const [text, setText] = useState('');
+  const [scope, setScope] = useState('');
+  const readyDocs = useReadyDocuments(organizationId);
+  const scopeValid = !scope || readyDocs.some(d => d.id === scope);
   const [sending, setSending] = useState(false);
   const tooLong = text.length > MAX_QUESTION_LENGTH;
   const blocked = disabled || streaming || sending || !text.trim() || tooLong;
@@ -217,7 +236,7 @@ function Composer({ onSend, onStop, streaming, disabled }) {
     setSending(true);
     setText('');
     try {
-      const ok = await onSend(question);
+      const ok = await onSend(question, scope && scopeValid ? [scope] : undefined);
       if (ok === false) setText(question);
     } finally {
       setSending(false);
@@ -247,6 +266,15 @@ function Composer({ onSend, onStop, streaming, disabled }) {
         aria-invalid={tooLong}
       />
       <div className="composer-actions">
+        {readyDocs.length > 1 && (
+          <label className="small composer-scope">
+            <span className="visually-hidden">Ask about</span>
+            <select className="input input-sm" aria-label="Ask about" value={scopeValid ? scope : ''} onChange={e => setScope(e.target.value)} disabled={disabled}>
+              <option value="">All documents</option>
+              {readyDocs.map(d => <option key={d.id} value={d.id}>{d.original_name || d.filename}</option>)}
+            </select>
+          </label>
+        )}
         {tooLong && <span className="small text-danger">{text.length}/{MAX_QUESTION_LENGTH}</span>}
         {streaming ? (
           <button type="button" className="btn btn-secondary" onClick={onStop}><Icon name="square" size={13} /> Stop generating</button>

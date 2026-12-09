@@ -109,6 +109,7 @@ async function openStream(url, init, fetchImpl) {
 export async function streamChatMessage({
   conversationId,
   content,
+  documentIds,
   signal,
   idempotencyKey,
   onEvent,
@@ -120,7 +121,9 @@ export async function streamChatMessage({
   const orgId = getActiveOrganizationId();
   if (orgId) headers['X-Organization-Id'] = orgId;
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
-  const init = { method: 'POST', headers, body: JSON.stringify({ content }), credentials: 'include', signal };
+  // Phase 5.4: optional scope; omitted (whole organization) when empty
+  const body = documentIds && documentIds.length ? { content, documentIds } : { content };
+  const init = { method: 'POST', headers, body: JSON.stringify(body), credentials: 'include', signal };
 
   let res = await openStream(url, init, fetchImpl);
   if (res.status === 401) {

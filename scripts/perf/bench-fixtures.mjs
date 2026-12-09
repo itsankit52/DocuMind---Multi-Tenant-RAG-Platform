@@ -26,8 +26,23 @@ import {
   unlinkSync,
 } from 'node:fs';
 
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// Written by start-bench-api.mjs (development "log" email provider of the isolated API)
+const BENCH_MAIL_LOG = path.join(os.tmpdir(), 'documind-bench-mail.log');
+
+/** The newest verification token mailed to `email` (polls the isolated API's mail log). */
+async function verificationToken(email) {
+  for (let i = 0; i < 50; i += 1) {
+    const lines = existsSync(BENCH_MAIL_LOG) ? readFileSync(BENCH_MAIL_LOG, 'utf8').split('\n') : [];
+    const line = lines.reverse().find((l) => l.includes(email) && /#token=[A-Za-z0-9_-]{43}/.test(l));
+    if (line) return /#token=([A-Za-z0-9_-]{43})/.exec(line)[1];
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`no verification email for ${email} in ${BENCH_MAIL_LOG} (is start-bench-api.mjs running?)`);
+}
 
 // --------------------------------------------------
 // Configuration
@@ -216,12 +231,16 @@ async function create() {
 
     const password = randomBytes(18).toString('base64url');
 
-    const reg = await call('POST', '/api/auth/register', {
+    // Phase 5.2: registration sends a link; the account exists once the link is verified.
+    await call('POST', '/api/auth/register', {
       json: {
         email,
         password,
         fullName: `Bench User ${i}`,
       },
+    });
+    await call('POST', '/api/auth/verify-email', {
+      json: { token: await verificationToken(email) },
     });
 
     const jar = {};
@@ -233,9 +252,10 @@ async function create() {
         password,
       },
     });
+    const me = await call('GET', '/api/auth/me', { jar });
 
     users.push({
-      id: reg.user.id,
+      id: me.user.id,
       email,
       password,
       jar,
@@ -252,18 +272,12 @@ async function create() {
     },
   });
 
+  // Phase 5.2: people join through an invitation (admins can no longer add them directly).
   for (const user of users.slice(1)) {
-    await call(
-      'POST',
-      `/api/organizations/${org.id}/members`,
-      {
-        jar: owner.jar,
-        json: {
-          email: user.email,
-          role: 'admin',
-        },
-      }
-    );
+    const invite = await call('POST', `/api/organizations/${org.id}/invitations`, {
+      jar: owner.jar, json: { email: user.email, role: 'admin' },
+    });
+    await call('POST', '/api/invitations/accept', { jar: user.jar, json: { token: invite.token } });
   }
 
   const invitations = [];

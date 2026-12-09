@@ -281,8 +281,9 @@ describe('configuration', () => {
       }
     }
     // auth.controller.js: login (per IP), login-account (per email), register, refresh; plus
-    // googleRateLimiter and the organization / invitation limiters
-    expect(limiters).toBe(12);
+    // googleRateLimiter and the organization / invitation limiters; Phase 5.2: verify-email and
+    // document ingest (upload + reprocess)
+    expect(limiters).toBe(14);
     expect(optIns.sort()).toEqual(['invitation.controller.js:acceptRateLimiter', 'invitation.controller.js:previewRateLimiter']);
   });
 });

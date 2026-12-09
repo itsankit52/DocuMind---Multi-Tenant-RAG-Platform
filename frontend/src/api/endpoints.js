@@ -10,12 +10,16 @@ const data = (res) => res.data?.data;
 export const authApi = {
   register: (body) => http.post('/auth/register', body, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
   login: (body) => http.post('/auth/login', body, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
+  // Uses an emailed sign-up link (token from /verify-email#token=…) → { verified, created }
+  verifyEmail: (token) => http.post('/auth/verify-email', { token }, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
   logout: () => http.post('/auth/logout', null, { skipAuthRefresh: true, skipOrgHeader: true }),
   // /auth/me returns { user, organizations } (active memberships only)
   me: (config = {}) => http.get('/auth/me', { skipOrgHeader: true, ...config }).then(data),
   // Google sign-in is a full-page redirect to the backend (it 302s to Google); never an XHR.
   googleSignInUrl: () => `${API_BASE_URL}/auth/google`,
   // Signed-in user re-enters their password → { url } of Google's consent page (linking)
+  // Phase 5.6: the signed-in user's own recent authentication events → { events }
+  securityEvents: () => http.get('/auth/security-events', { skipOrgHeader: true }).then(data),
   linkGoogle: (password) => http.post('/auth/google/link', { password }, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
 };
 
@@ -25,7 +29,19 @@ export const organizationApi = {
   select: (organizationId) => http.post(`/organizations/${encodeURIComponent(organizationId)}/select`, null, { skipOrgHeader: true }).then(data),
   // Admin-only on the backend (403 otherwise). Returns active members: { id, email, full_name, role, status, created_at }
   listMembers: (organizationId) => http.get(`/organizations/${encodeURIComponent(organizationId)}/members`, { skipOrgHeader: true }).then(data),
-  // Admin-only upsert: adds a registered user by email, or changes an existing member's role
+  // Admin-only audit log (Phase 5.6) → { entries, nextCursor, actions? (first page only) }
+  listAuditLogs: (organizationId, { action, cursor, limit } = {}) =>
+    http.get(`/organizations/${encodeURIComponent(organizationId)}/audit-logs`, {
+      skipOrgHeader: true,
+      params: { ...(action ? { action } : {}), ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) },
+    }).then(data),
+  // Admin-only usage analytics (Phase 5.5): organization-wide counts for the last 7/30/90 days
+  analytics: (organizationId, { days = 30 } = {}) =>
+    http.get(`/organizations/${encodeURIComponent(organizationId)}/analytics`, { skipOrgHeader: true, params: { days } }).then(data),
+  // Admin-only: renames the organization (the slug never changes) → { organization }
+  update: (organizationId, { name }) =>
+    http.patch(`/organizations/${encodeURIComponent(organizationId)}`, { name }, { skipOrgHeader: true }).then(data),
+  // Admin-only: changes an ACTIVE member's role (new members join through invitations)
   saveMember: (organizationId, { email, role }) =>
     http.post(`/organizations/${encodeURIComponent(organizationId)}/members`, { email, role }, { skipOrgHeader: true }).then(data),
   // Admin-only; soft removal. 409 when it would remove the last admin → { removed: { userId, role } }
@@ -62,8 +78,12 @@ export const invitationApi = {
 };
 
 export const documentApi = {
-  list: ({ page = 1, limit = 50 } = {}, config = {}) =>
-    http.get('/documents', { params: { page, limit }, ...config }).then(data),
+  // Phase 5.1: optional server-side search ('' = none), status (ready|failed|pending),
+  // type (pdf|docx) and sort (newest|oldest|name|size); empty values are not sent.
+  list: ({ page = 1, limit = 50, search, status, type, sort } = {}, config = {}) => {
+    const filters = Object.fromEntries(Object.entries({ search, status, type, sort }).filter(([, v]) => v));
+    return http.get('/documents', { params: { page, limit, ...filters }, ...config }).then(data);
+  },
   get: (id) => http.get(`/documents/${encodeURIComponent(id)}`).then(data),
   processing: (id) => http.get(`/documents/${encodeURIComponent(id)}/processing`).then(data),
   upload: (file, { onProgress, signal } = {}) => {
@@ -91,5 +111,6 @@ export const conversationApi = {
   rename: (id, title) => http.patch(`/conversations/${encodeURIComponent(id)}`, { title }).then(data),
   remove: (id) => http.delete(`/conversations/${encodeURIComponent(id)}`),
   // Non-streaming Step 9 endpoint (kept for completeness; the UI streams)
-  sendMessage: (id, content) => http.post(`/conversations/${encodeURIComponent(id)}/messages`, { content }).then(data),
+  sendMessage: (id, content, documentIds) => http.post(`/conversations/${encodeURIComponent(id)}/messages`,
+    documentIds && documentIds.length ? { content, documentIds } : { content }).then(data),
 };

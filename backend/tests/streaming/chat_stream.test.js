@@ -201,11 +201,13 @@ describe('3. Authentication, RBAC and tenant isolation (no stream may begin)', (
     expect(res.text).not.toContain('event:');
   };
 
-  it('member and viewer can stream (existing Step 9 chat semantics)', async () => {
+  it('member and viewer can stream in their own conversation; not in a colleague\'s (Phase 5.2: private)', async () => {
     for (const role of ['member', 'viewer']) {
-      const res = await as(orgA, role).stream(streamUrl(convA)).send({ content: 'What insurance is provided?' });
+      const own = await as(orgA, role).post('/api/conversations').send({ title: `${role} chat` });
+      const res = await as(orgA, role).stream(streamUrl(own.body.data.conversation.id)).send({ content: 'What insurance is provided?' });
       expect(res.status).toBe(200);
       expect(h.parseSseEvents(res.body).pop().event).toBe('done');
+      expectNoStream(await as(orgA, role).post(streamUrl(convA)).send({ content: 'x' }), 404);
     }
   });
 

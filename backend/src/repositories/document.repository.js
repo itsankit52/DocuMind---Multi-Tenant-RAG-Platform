@@ -62,19 +62,52 @@ async function markProcessing(client, id) {
   return rows[0] || null;
 }
 
-async function listByOrganization(client, { page = 1, limit = 20 } = {}) {
+// Phase 5.1: server-side search, filter and sort. Values are validated by the controller; the
+// ORDER BY comes only from this fixed map (never from input), with id as a stable tie-breaker.
+const LIST_SORTS = {
+  newest: 'created_at DESC, id DESC',
+  oldest: 'created_at ASC, id ASC',
+  name: 'lower(original_name) ASC, id ASC',
+  size: 'file_size DESC, id DESC',
+};
+const STATUS_GROUPS = { ready: ['ready'], failed: ['failed'], pending: ['uploading', 'uploaded', 'processing'] };
+const TYPE_MIMES = {
+  pdf: ['application/pdf'],
+  docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+};
+// LIKE wildcards in the search text are literal (PostgreSQL's default escape character is \)
+const escapeLike = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+
+async function listByOrganization(client, { page = 1, limit = 20, search, status, type, sort } = {}) {
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const offset = (safePage - 1) * safeLimit;
 
+  const where = ['deleted_at IS NULL'];
+  const params = [];
+  const term = typeof search === 'string' ? search.trim() : '';
+  if (term) {
+    params.push(`%${escapeLike(term)}%`);
+    where.push(`(original_name ILIKE $${params.length} OR filename ILIKE $${params.length})`);
+  }
+  if (STATUS_GROUPS[status]) {
+    params.push(STATUS_GROUPS[status]);
+    where.push(`status = ANY($${params.length}::text[])`);
+  }
+  if (TYPE_MIMES[type]) {
+    params.push(TYPE_MIMES[type]);
+    where.push(`mime_type = ANY($${params.length}::text[])`);
+  }
+  params.push(safeLimit, offset);
+
   const query = `
     SELECT *, count(*) OVER() AS total_count
     FROM documents
-    WHERE deleted_at IS NULL
-    ORDER BY created_at DESC
-    LIMIT $1 OFFSET $2;
+    WHERE ${where.join(' AND ')}
+    ORDER BY ${LIST_SORTS[sort] || LIST_SORTS.newest}
+    LIMIT $${params.length - 1} OFFSET $${params.length};
   `;
-  const { rows } = await client.query(query, [safeLimit, offset]);
+  const { rows } = await client.query(query, params);
   const totalCount = rows.length > 0 ? parseInt(rows[0].total_count, 10) : 0;
 
   const documents = rows.map(row => {
@@ -91,6 +124,17 @@ async function listByOrganization(client, { page = 1, limit = 20 } = {}) {
       totalPages: Math.ceil(totalCount / safeLimit),
     },
   };
+}
+
+/** Phase 5.3: an earlier, non-deleted document with the same content in this tenant (RLS). */
+async function findDuplicateByChecksum(client, checksum) {
+  if (!checksum) return null;
+  const { rows } = await client.query(
+    `SELECT id, filename, created_at FROM documents
+      WHERE checksum = $1 AND deleted_at IS NULL ORDER BY created_at LIMIT 1`,
+    [checksum],
+  );
+  return rows[0] || null;
 }
 
 async function softDelete(client, id) {
@@ -122,4 +166,5 @@ module.exports = {
   listByOrganization,
   softDelete,
   updateMetadata,
+  findDuplicateByChecksum,
 };

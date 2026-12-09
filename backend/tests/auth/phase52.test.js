@@ -1,0 +1,257 @@
+/**
+ * Phase 5.2 — organization and team security:
+ *   H1/L1  email-verified password sign-up (migration 018, src/auth/email-verification.js)
+ *   M1     conversations private to their creator
+ *   M2     add-member only changes an active member's role (no adding by email, no oracle)
+ *   M3     per-user upload/reprocess limit
+ *   +      PATCH /api/organizations/:id (rename, admin only, audited)
+ * Real API, PostgreSQL (documind_test) and Redis DB 15. Email uses the in-process memory provider.
+ */
+const supertest = require('supertest');
+const app = require('../../src/app');
+const { pool } = require('../../src/db');
+const env = require('../../src/config/env');
+const mailer = require('../../src/email/mailer');
+const { getRedisClient } = require('../../src/middleware/rate-limiter');
+const { MAX_PENDING_PER_EMAIL } = require('../../src/auth/email-verification');
+const { latestVerificationToken, registerAndVerify } = require('./signup.helpers');
+const { createTestPdf } = require('../fixtures/document.fixtures');
+const h = require('../streaming/stream.helpers');
+
+const register = (body) => supertest(app).post('/api/auth/register').send(body);
+const verify = (token) => supertest(app).post('/api/auth/verify-email').send({ token });
+const login = (email, password) => supertest(app).post('/api/auth/login').send({ email, password });
+const usersWith = async (email) => (await pool.query('SELECT id FROM users WHERE lower(email) = $1', [email])).rowCount;
+
+async function clearLimits(pattern) {
+  const redis = getRedisClient();
+  if (!redis.isOpen) await redis.connect();
+  const keys = [];
+  for await (const k of redis.scanIterator({ MATCH: pattern, COUNT: 100 })) keys.push(...[].concat(k));
+  if (keys.length) await redis.del(keys);
+}
+
+let org;
+const api = (token, orgId = org.orgId) => {
+  const t = supertest(app);
+  const wrap = (m) => (url) => t[m](url).set('Authorization', `Bearer ${token}`).set('X-Organization-Id', orgId);
+  return { get: wrap('get'), post: wrap('post'), patch: wrap('patch'), delete: wrap('delete') };
+};
+
+beforeAll(async () => {
+  await h.truncateAll();
+  org = await h.createOrgWithUsers('p52', ['admin', 'member', 'viewer', 'removed']);
+});
+beforeEach(() => clearLimits('ratelimit:*'));
+afterAll(async () => {
+  await clearLimits('ratelimit:*');
+  await h.truncateAll();
+  await pool.end();
+});
+
+describe('H1/L1: email-verified sign-up', () => {
+  test('register answers 202 and creates no account; the link creates it; then login works', async () => {
+    const res = await register({ email: 'Verify.Me@documind.test', password: 'Password123!', fullName: 'V' });
+    expect(res.status).toBe(202);
+    expect(res.body.data).toEqual(expect.objectContaining({ verificationRequired: true }));
+    expect(await usersWith('verify.me@documind.test')).toBe(0);
+    expect((await login('verify.me@documind.test', 'Password123!')).status).toBe(401);
+
+    const mail = mailer.outbox.filter(m => m.to === 'verify.me@documind.test').pop();
+    expect(mail.subject).toMatch(/Confirm your email/);
+    const { rows: [row] } = await pool.query("SELECT token_hash FROM email_verifications WHERE email = 'verify.me@documind.test'");
+    const token = latestVerificationToken('verify.me@documind.test');
+    expect(row.token_hash).not.toContain(token); // only the hash is stored
+
+    const ok = await verify(token);
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toEqual({ verified: true, created: true });
+    expect(ok.headers['set-cookie']).toBeUndefined(); // no session from the link
+    expect((await login('verify.me@documind.test', 'Password123!')).status).toBe(200);
+  });
+
+  test('a link works once; unknown, malformed and expired links get the same 400', async () => {
+    await register({ email: 'once@documind.test', password: 'Password123!' });
+    const token = latestVerificationToken('once@documind.test');
+    expect((await verify(token)).status).toBe(200);
+    expect((await verify(token)).status).toBe(400);
+    expect((await verify('A'.repeat(43))).status).toBe(400);
+    expect((await verify('../etc')).status).toBe(400);
+    expect((await supertest(app).post('/api/auth/verify-email').send({})).status).toBe(400);
+
+    await register({ email: 'late@documind.test', password: 'Password123!' });
+    await pool.query("UPDATE email_verifications SET expires_at = now() - interval '1 minute' WHERE email = 'late@documind.test'");
+    const late = await verify(latestVerificationToken('late@documind.test'));
+    expect(late.status).toBe(400);
+    expect(late.body.message).toBe('This verification link is invalid or has expired.');
+    expect(await usersWith('late@documind.test')).toBe(0);
+  });
+
+  test('pre-registration takeover is blocked: the mailbox owner\'s link sets the password', async () => {
+    await register({ email: 'victim@documind.test', password: 'AttackerPass1!' }); // attacker, no mailbox access
+    const attackerToken = latestVerificationToken('victim@documind.test');
+    await register({ email: 'victim@documind.test', password: 'VictimPass1!' }); // the real owner
+    const victimToken = latestVerificationToken('victim@documind.test');
+    expect(victimToken).not.toBe(attackerToken);
+
+    expect((await verify(victimToken)).status).toBe(200);
+    expect((await verify(attackerToken)).status).toBe(400); // consumed with the others
+    expect((await login('victim@documind.test', 'AttackerPass1!')).status).toBe(401);
+    expect((await login('victim@documind.test', 'VictimPass1!')).status).toBe(200);
+  });
+
+  test('an existing address gets a notice email, not a link, and the same response', async () => {
+    const before = mailer.outbox.length;
+    const res = await register({ email: `${'p52_admin'}@documind.test`, password: 'Whatever123!' });
+    expect(res.status).toBe(202);
+    const sent = mailer.outbox.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toMatch(/already|tried/i);
+    expect(sent[0].text).not.toMatch(/verify-email#token=/);
+  });
+
+  test(`at most ${MAX_PENDING_PER_EMAIL} open links per address; further sign-ups send no mail`, async () => {
+    for (let i = 0; i < MAX_PENDING_PER_EMAIL; i += 1) await register({ email: 'flood@documind.test', password: 'Password123!' });
+    const before = mailer.outbox.length;
+    const res = await register({ email: 'flood@documind.test', password: 'Password123!' });
+    expect(res.status).toBe(202);
+    expect(mailer.outbox.length).toBe(before);
+  });
+
+  test('email disabled → 503 for every address (Google sign-in is unaffected)', async () => {
+    const saved = env.EMAIL_PROVIDER;
+    env.EMAIL_PROVIDER = 'disabled';
+    try {
+      const fresh = await register({ email: 'nomail@documind.test', password: 'Password123!' });
+      const existing = await register({ email: 'p52_admin@documind.test', password: 'Password123!' });
+      expect([fresh.status, existing.status]).toEqual([503, 503]);
+      expect(fresh.body.message).toBe(existing.body.message);
+    } finally {
+      env.EMAIL_PROVIDER = saved;
+    }
+  });
+
+  test('Brevo provider: HTTPS API call with the configured sender; provider failure → 503, no detail', async () => {
+    const saved = { p: env.EMAIL_PROVIDER, k: env.BREVO_API_KEY, f: env.EMAIL_FROM_ADDRESS };
+    Object.assign(env, { EMAIL_PROVIDER: 'brevo', BREVO_API_KEY: 'test-key-not-real', EMAIL_FROM_ADDRESS: 'noreply@documind.test' });
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('{}', { status: 201 }))
+      .mockResolvedValueOnce(new Response('{"message":"key test-key-not-real invalid"}', { status: 401 }));
+    try {
+      expect((await register({ email: 'brevo1@documind.test', password: 'Password123!' })).status).toBe(202);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
+      expect(init.headers['api-key']).toBe('test-key-not-real');
+      expect(JSON.parse(init.body)).toMatchObject({ sender: { email: 'noreply@documind.test' }, to: [{ email: 'brevo1@documind.test' }] });
+
+      const failed = await register({ email: 'brevo2@documind.test', password: 'Password123!' });
+      expect(failed.status).toBe(503);
+      expect(failed.text).not.toMatch(/test-key-not-real|brevo/i);
+    } finally {
+      fetchSpy.mockRestore();
+      Object.assign(env, { EMAIL_PROVIDER: saved.p, BREVO_API_KEY: saved.k, EMAIL_FROM_ADDRESS: saved.f });
+    }
+  });
+});
+
+describe('M1: conversations are private to their creator', () => {
+  let memberConv;
+  beforeAll(async () => {
+    const res = await api(org.users.member.token).post('/api/conversations').send({ title: 'Private notes' });
+    memberConv = res.body.data.conversation.id;
+  });
+
+  test.each(['admin', 'viewer'])('%s cannot list, read, message, rename or delete a colleague\'s conversation', async (role) => {
+    const as = api(org.users[role].token);
+    const list = await as.get('/api/conversations');
+    expect(list.status).toBe(200);
+    expect(list.body.data.conversations.map(c => c.id)).not.toContain(memberConv);
+    expect((await as.get(`/api/conversations/${memberConv}`)).status).toBe(404);
+    expect((await as.get(`/api/conversations/${memberConv}/messages`)).status).toBe(404);
+    expect((await as.post(`/api/conversations/${memberConv}/messages`).send({ content: 'planted' })).status).toBe(404);
+    if (role === 'admin') {
+      expect((await as.patch(`/api/conversations/${memberConv}`).send({ title: 'x' })).status).toBe(404);
+      expect((await as.delete(`/api/conversations/${memberConv}`)).status).toBe(404);
+    }
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1', [memberConv]);
+    expect(rows[0].n).toBe(0);
+  });
+
+  test('the owner sees, renames and deletes their own conversation', async () => {
+    const as = api(org.users.member.token);
+    expect((await as.get('/api/conversations')).body.data.conversations.map(c => c.id)).toContain(memberConv);
+    expect((await as.get(`/api/conversations/${memberConv}`)).status).toBe(200);
+    expect((await as.patch(`/api/conversations/${memberConv}`).send({ title: 'Renamed' })).status).toBe(200);
+    expect((await as.delete(`/api/conversations/${memberConv}`)).status).toBe(200);
+  });
+});
+
+describe('M2: members join only through invitations', () => {
+  const addByEmail = (email, role = 'member') =>
+    api(org.users.admin.token).post(`/api/organizations/${org.orgId}/members`).send({ email, role });
+
+  test('an existing account that is not a member gets the same 404 as an unknown address', async () => {
+    await registerAndVerify(app, { email: 'outsider@documind.test', password: 'Password123!' });
+    const outsider = await addByEmail('outsider@documind.test');
+    const unknown = await addByEmail('nobody-at-all@documind.test');
+    expect(outsider.status).toBe(404);
+    expect(unknown.status).toBe(404);
+    expect(outsider.body).toEqual(unknown.body);
+    const { rows } = await pool.query(
+      "SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'outsider@documind.test'");
+    expect(rows).toHaveLength(0);
+  });
+
+  test('a removed member is not silently re-added', async () => {
+    const res = await addByEmail('p52_removed@documind.test');
+    expect(res.status).toBe(404);
+    const { rows } = await pool.query('SELECT status FROM memberships WHERE user_id = $1', [org.users.removed.id]);
+    expect(rows[0].status).toBe('removed');
+  });
+
+  test('an active member\'s role can still be changed (200, audited)', async () => {
+    const res = await addByEmail('p52_viewer@documind.test', 'member');
+    expect(res.status).toBe(200);
+    expect(res.body.data.membership.role).toBe('member');
+    await addByEmail('p52_viewer@documind.test', 'viewer');
+    const { rows } = await pool.query(
+      "SELECT count(*)::int AS n FROM audit_logs WHERE organization_id = $1 AND action = 'MEMBER_ROLE_CHANGE'", [org.orgId]);
+    expect(rows[0].n).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('organization rename', () => {
+  const rename = (token, body) => api(token).patch(`/api/organizations/${org.orgId}`).send(body);
+
+  test('an admin renames; the slug is unchanged; ORG_UPDATE is audited', async () => {
+    const res = await rename(org.users.admin.token, { name: '  Renamed Org  ' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.organization).toMatchObject({ name: 'Renamed Org', slug: 'p52' });
+    const { rows } = await pool.query(
+      "SELECT metadata FROM audit_logs WHERE organization_id = $1 AND action = 'ORG_UPDATE'", [org.orgId]);
+    expect(rows[0].metadata).toMatchObject({ previousName: 'Org p52', name: 'Renamed Org' });
+  });
+
+  test('members and viewers get 403; invalid or extra fields get 400', async () => {
+    expect((await rename(org.users.member.token, { name: 'Nope' })).status).toBe(403);
+    expect((await rename(org.users.viewer.token, { name: 'Nope' })).status).toBe(403);
+    expect((await rename(org.users.admin.token, { name: 'x' })).status).toBe(400);
+    expect((await rename(org.users.admin.token, { name: 'Valid name', slug: 'hijack' })).status).toBe(400);
+    const { rows } = await pool.query('SELECT slug FROM organizations WHERE id = $1', [org.orgId]);
+    expect(rows[0].slug).toBe('p52');
+  });
+});
+
+describe('M3: upload/reprocess limit', () => {
+  test(`more than ${env.DOCUMENT_INGEST_RATE_LIMIT} ingest requests per hour → 429 before the file is stored`, async () => {
+    const redis = getRedisClient();
+    const key = `ratelimit:ingest:${org.orgId}:${org.users.member.id}`;
+    await redis.set(key, String(env.DOCUMENT_INGEST_RATE_LIMIT), { EX: 3600 });
+    const pdf = await createTestPdf(['limit']);
+    const res = await api(org.users.member.token).post('/api/documents').attach('file', pdf, 'limit.pdf');
+    expect(res.status).toBe(429);
+    const reprocess = await api(org.users.member.token).post('/api/documents/00000000-0000-4000-8000-000000000000/reprocess');
+    expect(reprocess.status).toBe(429);
+    const { rows } = await pool.query("SELECT 1 FROM documents WHERE original_name = 'limit.pdf'");
+    expect(rows).toHaveLength(0);
+  });
+});

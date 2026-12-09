@@ -44,6 +44,17 @@ async function findByDocumentId(client, documentId) {
   return rows;
 }
 
+/** Phase 5.3: the document's processing history, newest first (RLS-scoped through `client`). */
+async function listByDocumentId(client, documentId, limit = 20) {
+  const { rows } = await client.query(
+    `SELECT id, status, stage, attempts, started_at, finished_at, created_at
+       FROM document_processing_jobs WHERE document_id = $1
+      ORDER BY created_at DESC LIMIT $2`,
+    [documentId, Math.min(Math.max(Number(limit) || 20, 1), 50)],
+  );
+  return rows;
+}
+
 async function getLatestByDocumentId(client, documentId) {
   const query = `
     SELECT * FROM document_processing_jobs
@@ -192,6 +203,7 @@ module.exports = {
   findById,
   findByDocumentId,
   getLatestByDocumentId,
+  listByDocumentId,
   claimJob,
   reclaimAbandonedJob,
   lockForProcessing,

@@ -70,6 +70,13 @@ jobs:
       - name: Migrate
         run: node migrate.js
         working-directory: backend
+      # Phase 5.9: every migration must be idempotent and recorded: a second run applies nothing.
+      - name: Re-run migrations (must apply nothing)
+        run: |
+          set -o pipefail
+          node migrate.js 2>&1 | tee migrate-rerun.log
+          grep -q '"message":"Migrations complete","applied":0' migrate-rerun.log
+        working-directory: backend
       - name: Test
         run: npm test
         working-directory: backend
@@ -101,6 +108,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ci
       GRAFANA_ADMIN_PASSWORD: ci
       IMAGE_TAG: ${{ github.sha }}
+      GIT_COMMIT: ${{ github.sha }}
     steps:
       - uses: actions/checkout@v4
       - name: Validate production compose
@@ -119,6 +127,10 @@ jobs:
           test "$(docker run --rm --entrypoint id documind-api:$IMAGE_TAG -un)" = node
           ! docker run --rm --entrypoint ls documind-api:$IMAGE_TAG -a /app | grep -q '^\.env'
           test "$(docker run --rm --entrypoint id documind-frontend:$IMAGE_TAG -un)" = nginx
+      - name: Verify images carry the commit (Phase 5.9)
+        run: |
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' documind-api:$IMAGE_TAG)" = "$GIT_COMMIT"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' documind-worker:$IMAGE_TAG)" = "$GIT_COMMIT"
       - name: Publish images to GHCR (manual only)
         if: github.event_name == 'workflow_dispatch' && inputs.publish_images
         run: |

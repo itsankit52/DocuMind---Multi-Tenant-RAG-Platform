@@ -1,4 +1,5 @@
 const { withTenantTransaction } = require('../db/transaction');
+const { sanitizeMetadata } = require('../audit/sanitize');
 
 const INSERT_SQL =
   'INSERT INTO audit_logs (organization_id, actor_id, action, resource_id, metadata) VALUES ($1, $2, $3, $4, $5)';
@@ -11,7 +12,8 @@ class AuditRepository {
    * so audit writes do not depend on the login role's BYPASSRLS (Phase 3.3 / F2).
    */
   async log({ organizationId, actorId, action, resourceId, metadata }, db) {
-    const params = [organizationId, actorId, action, resourceId, metadata];
+    // Phase 5.6: credential-like keys dropped, strings redacted and capped (src/audit/sanitize.js)
+    const params = [organizationId, actorId, action, resourceId, sanitizeMetadata(metadata)];
     if (db) {
       await db.query(INSERT_SQL, params);
       return;

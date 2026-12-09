@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ApiError, toApiError } from '../api/client';
 import { streamChatMessage } from '../api/sse';
-import { conversationApi } from './apiMock';
+import { conversationApi, documentApi } from './apiMock';
 import { deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
@@ -297,5 +297,38 @@ describe('Chat', () => {
     const link = container.querySelector('.markdown a');
     expect(link?.getAttribute('href') || '').not.toMatch(/javascript:/i);
     expect(window.__xss).toBeUndefined();
+  });
+});
+
+describe('Ask about a single document (Phase 5.4)', () => {
+  const ready = (id, name) => ({ id, original_name: name, filename: name, status: 'ready' });
+
+  it('sends the selected document as the scope; "All documents" sends none', async () => {
+    documentApi.list.mockResolvedValue({ documents: [ready('d1', 'hr-policy.pdf'), ready('d2', 'insurance.pdf'),
+      { id: 'd3', original_name: 'pending.pdf', status: 'processing' }] });
+    streamChatMessage.mockResolvedValue({ event: 'done', data: {} });
+    renderApp('/chat/c1');
+    const user = userEvent.setup();
+    const box = await readyComposer();
+    const picker = await screen.findByRole('combobox', { name: 'Ask about' });
+    expect(within(picker).getAllByRole('option').map(o => o.textContent)).toEqual(['All documents', 'hr-policy.pdf', 'insurance.pdf']);
+
+    await user.selectOptions(picker, 'd2');
+    await user.type(box, 'What is covered?{Enter}');
+    await waitFor(() => expect(streamChatMessage).toHaveBeenCalledTimes(1));
+    expect(streamChatMessage.mock.calls[0][0]).toMatchObject({ conversationId: 'c1', content: 'What is covered?', documentIds: ['d2'] });
+
+    await user.selectOptions(picker, '');
+    await user.type(await readyComposer(), 'And leave?{Enter}');
+    await waitFor(() => expect(streamChatMessage).toHaveBeenCalledTimes(2));
+    expect(streamChatMessage.mock.calls[1][0].documentIds).toBeUndefined();
+  });
+
+  it('shows no picker with fewer than two ready documents', async () => {
+    documentApi.list.mockResolvedValue({ documents: [ready('d1', 'only.pdf')] });
+    renderApp('/chat/c1');
+    await readyComposer();
+    await waitFor(() => expect(documentApi.list).toHaveBeenCalled());
+    expect(screen.queryByRole('combobox', { name: 'Ask about' })).not.toBeInTheDocument();
   });
 });

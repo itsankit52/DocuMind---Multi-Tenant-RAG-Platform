@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useDocuments } from '../hooks/useDocuments';
@@ -7,19 +7,27 @@ import { Icon } from '../components/Icon';
 import { DocumentActions, RenameForm, UploadDialog, useUploaderNames } from '../components/DocumentParts';
 import { fileTypeLabel, formatBytes, formatDateTime, isDocumentPending } from '../utils/format';
 
-const TYPE_FILTERS = [['', 'All types'], ['PDF', 'PDF'], ['DOCX', 'DOCX']];
+const TYPE_FILTERS = [['', 'All types'], ['pdf', 'PDF'], ['docx', 'DOCX']];
 const STATUS_FILTERS = [['', 'All statuses'], ['ready', 'Ready'], ['pending', 'Processing'], ['failed', 'Failed']];
-const SORTS = {
-  newest: ['Newest first', null], // server order (created_at DESC)
-  oldest: ['Oldest first', (a, b) => new Date(a.created_at) - new Date(b.created_at)],
-  name: ['Name A–Z', (a, b) => (a.filename || '').localeCompare(b.filename || '')],
-  size: ['Largest first', (a, b) => (Number(b.file_size) || 0) - (Number(a.file_size) || 0)],
-};
+// Phase 5.1: all four run on the server (GET /api/documents?search=&status=&type=&sort=)
+const SORTS = { newest: 'Newest first', oldest: 'Oldest first', name: 'Name A–Z', size: 'Largest first' };
+const SEARCH_DEBOUNCE_MS = 300;
 
 export function DocumentsPage() {
   const { activeOrganization, role, user } = useAuth();
   const orgId = activeOrganization?.organization_id;
-  const docs = useDocuments(orgId);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [type, setType] = useState('');
+  const [status, setStatus] = useState('');
+  const [sort, setSort] = useState('newest');
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(query.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [query]);
+  const filters = Object.fromEntries(Object.entries({ search, type, status, sort: sort === 'newest' ? '' : sort })
+    .filter(([, v]) => v));
+  const docs = useDocuments(orgId, { filters });
   const writable = canWrite(role);
   const uploaderName = useUploaderNames(orgId, role, user?.id);
   const location = useLocation();
@@ -27,25 +35,10 @@ export function DocumentsPage() {
   const [uploadOpen, setUploadOpen] = useState(() => !!location.state?.openUpload && writable);
   const [notice, setNotice] = useState(null);
   const [actionError, setActionError] = useState(null);
-  const [query, setQuery] = useState('');
-  const [type, setType] = useState('');
-  const [status, setStatus] = useState('');
-  const [sort, setSort] = useState('newest');
 
   const pendingCount = docs.documents.filter(d => isDocumentPending(d.status)).length;
   const filtering = !!(query.trim() || type || status);
-
-  // Filters run over the loaded pages (the list API has no search/filter parameters)
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = docs.documents.filter(d => (
-      (!q || `${d.filename || ''} ${d.original_name || ''}`.toLowerCase().includes(q))
-      && (!type || fileTypeLabel(d.mime_type) === type)
-      && (!status || (status === 'pending' ? isDocumentPending(d.status) : d.status === status))
-    ));
-    const cmp = SORTS[sort][1];
-    return cmp ? [...list].sort(cmp) : list;
-  }, [docs.documents, query, type, status, sort]);
+  const visible = docs.documents;
 
   const closeUpload = () => {
     setUploadOpen(false);
@@ -58,7 +51,7 @@ export function DocumentsPage() {
         title="Documents"
         description={(
           <>
-            {docs.totalCount} document{docs.totalCount === 1 ? '' : 's'}
+            {docs.totalCount} {filtering ? 'matching ' : ''}document{docs.totalCount === 1 ? '' : 's'}
             {pendingCount > 0 && ` · ${pendingCount} processing (updates automatically)`}
           </>
         )}
@@ -81,7 +74,7 @@ export function DocumentsPage() {
       {actionError && <Alert error={actionError} onDismiss={() => setActionError(null)} />}
       {docs.error && <Alert error={docs.error} onRetry={() => docs.reload()} />}
 
-      {docs.documents.length > 0 && (
+      {(docs.documents.length > 0 || filtering) && (
         <div className="toolbar" role="search" aria-label="Filter documents">
           <span className="search-input">
             <Icon name="search" />
@@ -92,17 +85,17 @@ export function DocumentsPage() {
           <Select id="doc-type" label="File type" value={type} onChange={setType} options={TYPE_FILTERS} />
           <Select id="doc-status" label="Processing status" value={status} onChange={setStatus} options={STATUS_FILTERS} />
           <Select id="doc-sort" label="Sort" value={sort} onChange={setSort}
-            options={Object.entries(SORTS).map(([k, [l]]) => [k, l])} />
+            options={Object.entries(SORTS)} />
           {filtering && (
             <span className="toolbar-note" role="status">
-              {visible.length} of {docs.documents.length}{docs.hasMore ? ' loaded' : ''} shown
+              {docs.totalCount} match{docs.totalCount === 1 ? '' : 'es'}
             </span>
           )}
         </div>
       )}
 
       {docs.loading && docs.documents.length === 0 ? <div className="card"><SkeletonRows rows={5} label="Loading documents…" /></div> : (
-        docs.documents.length === 0 && !docs.error ? (
+        docs.documents.length === 0 && !docs.error && !filtering ? (
           <div className="card">
             <EmptyState icon="fileText" title="No documents yet">
               Upload a PDF or DOCX file to start asking questions about it.
@@ -154,7 +147,12 @@ export function DocumentsPage() {
         <UploadDialog
           onUpload={docs.upload}
           onClose={closeUpload}
-          onUploaded={(d) => { closeUpload(); setNotice(`Uploaded ${d?.original_name || 'document'}. Processing has started.`); }}
+          onUploaded={(d) => {
+            closeUpload();
+            // Phase 5.3: the server accepts duplicates but reports an identical earlier upload.
+            const dup = d?.duplicateOf ? ` The same file is already in this workspace as "${d.duplicateOf.filename}".` : '';
+            setNotice(`Uploaded ${d?.original_name || 'document'}. Processing has started.${dup}`);
+          }}
         />
       )}
     </div>

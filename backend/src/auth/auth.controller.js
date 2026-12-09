@@ -2,6 +2,8 @@ const express = require('express');
 const crypto = require('crypto');
 const zod = require('zod');
 const authService = require('../auth/auth.service');
+const emailVerification = require('./email-verification');
+const securityEvents = require('./security-events');
 const refreshTokens = require('./refresh-tokens');
 const logger = require('../observability/logger');
 const AppError = require('../utils/AppError');
@@ -65,6 +67,8 @@ const loginSchema = zod.object({
   password: zod.string().min(1, 'Password is required').max(128, 'Invalid credentials'),
 });
 
+// Phase 5.2 (H1/L1): sign-up only records a pending registration and emails a link
+// (email-verification.js). The answer is the same whether or not the address has an account.
 router.post('/register', registerRateLimiter, async (req, res, next) => {
   try {
     const parseResult = registerSchema.safeParse(req.body);
@@ -72,19 +76,38 @@ router.post('/register', registerRateLimiter, async (req, res, next) => {
       return next(AppError.fromZod(parseResult.error));
     }
 
-    const user = await authService.register(parseResult.data);
-    res.status(201).json({
+    await emailVerification.startRegistration(parseResult.data);
+    res.status(202).json({
       status: 'success',
       data: {
-        user: {
-          id: user.id,
-          email: user.email,
-          fullName: user.full_name,
-          status: user.status,
-          createdAt: user.created_at,
-        },
+        verificationRequired: true,
+        message: 'Check your email for a link to confirm your address and finish creating your account.',
       },
     });
+  } catch (err) {
+    next(AppError.from(err));
+  }
+});
+
+const verifyEmailRateLimiter = rateLimiter({
+  windowMs: AUTH_WINDOW_MS,
+  max: 30,
+  memoryFallback: true,
+  keyGenerator: (req) => `ratelimit:auth:verify-email:${req.ip}`,
+});
+
+const verifyEmailSchema = zod.object({ token: zod.string().min(1).max(100) });
+
+// Uses a verification link. No session is started: the user signs in with the password they chose.
+router.post('/verify-email', verifyEmailRateLimiter, async (req, res, next) => {
+  try {
+    const parseResult = verifyEmailSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return next(new AppError('This verification link is invalid or has expired.', 400));
+    }
+    const { created, userId } = await emailVerification.verifyEmail(parseResult.data.token);
+    if (created) await securityEvents.record(userId, 'ACCOUNT_CREATED', { req });
+    res.status(200).json({ status: 'success', data: { verified: true, created } });
   } catch (err) {
     next(AppError.from(err));
   }
@@ -98,8 +121,9 @@ router.post('/login', loginRateLimiter, loginAccountRateLimiter, async (req, res
     }
 
     const { email, password } = parseResult.data;
-    const { user, tokens } = await authService.login(email, password);
+    const { user, tokens } = await authService.login(email, password, { req });
     setSessionCookies(res, tokens); // same session as Google sign-in (session-cookies.js)
+    await securityEvents.record(user.id, 'LOGIN_SUCCEEDED', { req });
 
     res.status(200).json({
       status: 'success',
@@ -150,7 +174,10 @@ router.post('/refresh', refreshRateLimiter, async (req, res, next) => {
     });
   } catch (err) {
     if (err instanceof refreshTokens.RefreshTokenError) {
-      if (err.reason === 'reused') logger.warn('Refresh token reuse detected; token family revoked', { operation: 'auth_refresh' });
+      if (err.reason === 'reused') {
+        logger.warn('Refresh token reuse detected; token family revoked', { operation: 'auth_refresh' });
+        await securityEvents.record(err.userId, 'REFRESH_TOKEN_REUSE', { req });
+      }
       return next(new AppError('Invalid or expired refresh token.', 401));
     }
     // Database or other server failure: not the client's fault, and the session stays valid.
@@ -164,9 +191,11 @@ router.post('/logout', refreshRateLimiter, async (req, res) => {
   // revoke never blocks logout.
   const presented = (req.cookies && req.cookies.refreshToken) || (req.body && req.body.refreshToken);
   if (typeof presented === 'string' && presented.length <= 4096) {
-    await refreshTokens.revokeFamily(presented).catch((err) => {
+    const revoked = await refreshTokens.revokeFamily(presented).catch((err) => {
       logger.warn('Logout could not revoke the refresh token', { operation: 'auth_logout', error: err });
+      return false;
     });
+    if (revoked) await securityEvents.record(refreshTokens.userIdOf(presented), 'LOGOUT', { req });
   }
   const isProduction = env.NODE_ENV === 'production';
   const sameSite = env.COOKIE_SAME_SITE || 'Strict';
@@ -175,6 +204,16 @@ router.post('/logout', refreshRateLimiter, async (req, res) => {
   res.clearCookie('accessToken', cookieOpts);
   res.clearCookie('refreshToken', cookieOpts);
   res.status(200).json({ status: 'success', message: 'Logged out successfully' });
+});
+
+// Phase 5.6: the signed-in user's own recent authentication events (account page).
+router.get('/security-events', authMiddleware, async (req, res, next) => {
+  try {
+    const events = await securityEvents.listForUser(req.user.id, req.query.limit);
+    res.status(200).json({ status: 'success', data: { events } });
+  } catch (err) {
+    next(AppError.from(err));
+  }
 });
 
 router.get('/me', authMiddleware, async (req, res, next) => {

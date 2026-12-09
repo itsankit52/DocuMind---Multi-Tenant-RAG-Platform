@@ -4,6 +4,7 @@ const userRepo = require('../repositories/user.repository');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const refreshTokens = require('./refresh-tokens');
+const securityEvents = require('./security-events');
 
 // Verified against when the email is unknown so login timing does not reveal which accounts exist.
 let dummyHashPromise = null;
@@ -31,19 +32,11 @@ class AuthService {
     return { accessToken: this.signAccessToken(user.id), refreshToken };
   }
 
-  async register(userData) {
-    const { email, password, fullName } = userData;
+  // Password sign-up: ./email-verification.js (Phase 5.2). Accounts are created only from a
+  // verified email link, so this service no longer creates users.
 
-    const existingUser = await userRepo.findByEmail(email);
-    if (existingUser) {
-      throw new AppError('Email already registered', 400);
-    }
-
-    const passwordHash = await this.hashPassword(password);
-    return await userRepo.create({ email, passwordHash, fullName });
-  }
-
-  async login(email, password) {
+  /** `req` (optional) gives the security event its client hints (Phase 5.6). */
+  async login(email, password, { req } = {}) {
     const user = await userRepo.findByEmail(email);
     if (!user) {
       await this.verifyPassword(await dummyHash(), password).catch(() => false);
@@ -55,6 +48,8 @@ class AuthService {
       ? await this.verifyPassword(user.password_hash, password)
       : await this.verifyPassword(await dummyHash(), password).then(() => false, () => false);
     if (!isValid || user.status !== 'active') {
+      // Recorded only for an existing account; the response stays identical to an unknown email.
+      if (!isValid) await securityEvents.record(user.id, 'LOGIN_FAILED', { req });
       throw new AppError('Invalid credentials', 401);
     }
 

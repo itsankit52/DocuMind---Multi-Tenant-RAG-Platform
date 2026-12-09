@@ -144,7 +144,6 @@ export function LoginPage() {
 
 export function RegisterPage() {
   const { register } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
   const [form, setForm] = useState({
     fullName: "",
@@ -154,7 +153,14 @@ export function RegisterPage() {
   });
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [sentTo, setSentTo] = useState(null); // address the confirmation link went to
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  const send = () => register({
+    email: form.email.trim(),
+    password: form.password,
+    fullName: form.fullName.trim(),
+  });
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -170,17 +176,51 @@ export function RegisterPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await register({
-        email: form.email.trim(),
-        password: form.password,
-        fullName: form.fullName.trim(),
-      });
-      navigate(returnPath(location) || "/", { replace: true });
+      await send();
+      setSentTo(form.email.trim());
     } catch (err) {
       setError(err);
+    } finally {
       setSubmitting(false);
     }
   };
+
+  const resend = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await send();
+    } catch (err) {
+      setError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Phase 5.2: the account is created when the emailed link is used (/verify-email). The answer
+  // is the same whether or not the address already has an account, so this text never says which.
+  if (sentTo) {
+    return (
+      <AuthCard title="Check your email">
+        <p>
+          If <strong>{sentTo}</strong> can be used for a new account, we have sent it a link to
+          confirm the address. Open it to finish creating your account, then sign in.
+        </p>
+        <p className="muted small">
+          The link expires in 24 hours. Check your spam folder if it does not arrive.
+          {returnPath(location) === "/invite" && " After signing in, open your invitation link again."}
+        </p>
+        <Alert error={error} />
+        <button type="button" className="btn btn-secondary btn-block" onClick={resend} disabled={submitting}>
+          {submitting ? "Sending…" : "Send the email again"}
+        </button>
+        <p className="auth-switch">
+          Already confirmed? <Link to="/login" state={location.state}>Sign in</Link>
+        </p>
+      </AuthCard>
+    );
+  }
 
   return (
     <AuthCard title="Create your account">

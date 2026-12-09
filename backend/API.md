@@ -94,7 +94,11 @@ Paginated list endpoints accept `?page=1&limit=20` query parameters and return:
 
 ### POST /api/auth/register
 
-Register a new user account.
+Start a password sign-up (Phase 5.2). Nothing is created yet: a one-time link to
+`{APP_BASE_URL}/verify-email#token=…` is emailed (valid `EMAIL_VERIFICATION_TTL_HOURS`, default 24).
+The account is created when the link is used. The response is identical whether or not the
+address already has an account (an existing address gets a notice email instead of a link).
+At most 5 open links per address.
 
 **Authentication:** None required
 
@@ -108,20 +112,33 @@ Register a new user account.
 }
 ```
 
-**Response `201`:**
+**Response `202`:**
 
 ```json
 {
   "status": "success",
   "data": {
-    "user": {
-      "id": "uuid",
-      "email": "user@example.com",
-      "fullName": "Jane Smith"
-    }
+    "verificationRequired": true,
+    "message": "Check your email for a link to confirm your address and finish creating your account."
   }
 }
 ```
+
+`503` when email delivery is unavailable (`EMAIL_PROVIDER=disabled` or a provider error).
+
+---
+
+### POST /api/auth/verify-email
+
+Use a sign-up link. Creates the account from that sign-up attempt (its password) and invalidates
+every other open link for the address. Does not start a session: sign in afterwards.
+
+**Request body:** `{ "token": "<43-character token from the link fragment>" }`
+
+**Response `200`:** `{ "status": "success", "data": { "verified": true, "created": true } }`
+(`created: false` when the address already had an account).
+
+`400` for every unusable link (unknown, used or expired), with one message.
 
 ---
 
@@ -176,6 +193,20 @@ Invalidate the current session.
 
 ```json
 { "status": "success", "message": "Logged out successfully." }
+```
+
+---
+
+### GET /api/auth/security-events
+
+Phase 5.6. The signed-in user's own recent authentication events, newest first (at most 50;
+`?limit=` 1–50). Kept 90 days. Never shown to organization admins. No tenant header needed.
+
+Events: `ACCOUNT_CREATED`, `LOGIN_SUCCEEDED`, `LOGIN_FAILED` (wrong password for an existing
+account only), `LOGOUT`, `GOOGLE_SIGN_IN`, `GOOGLE_LINKED`, `REFRESH_TOKEN_REUSE`.
+
+```json
+{ "status": "success", "data": { "events": [ { "id": "…", "event": "LOGIN_SUCCEEDED", "ip": "203.0.113.7", "userAgent": "…", "createdAt": "…" } ] } }
 ```
 
 ---
@@ -277,6 +308,57 @@ List all organizations the authenticated user is a member of.
 }
 ```
 
+### PATCH /api/organizations/:organizationId
+
+Rename the organization (Phase 5.2). **Admin only.** The slug never changes. Audited as `ORG_UPDATE`.
+
+**Request body:** `{ "name": "New name" }` (2–200 characters; no other fields)
+
+**Response `200`:** `{ "status": "success", "data": { "organization": { "id", "name", "slug", "status", "created_at", "updated_at" } } }`
+
+---
+
+### POST /api/organizations/:organizationId/members
+
+Change an **active** member's role (Phase 5.2). **Admin only.** Body: `{ "email", "role" }`.
+New or removed people are never added here: they join by accepting an invitation. A non-member
+and an unknown address get the same `404`. Demoting the last admin is `409`. Response `200`.
+
+---
+
+### GET /api/organizations/:organizationId/audit-logs
+
+Phase 5.6. **Admin only.** The organization's audit log, newest first, read under the tenant's RLS.
+Query (all optional; anything else is `400`): `action` (e.g. `MEMBER_ROLE_CHANGE`), `actorId`,
+`from`, `to` (ISO date-times), `limit` (1–100, default 50), `cursor` (from the previous page).
+Metadata is sanitized (credential-like keys dropped, tokens redacted, size capped).
+
+```json
+{ "status": "success", "data": {
+  "entries": [ { "id": "…", "action": "DOCUMENT_UPLOAD", "actor": { "id": "…", "email": "…", "fullName": "…" },
+                 "resourceId": "…", "metadata": { "filename": "…" }, "createdAt": "…" } ],
+  "nextCursor": "…or null",
+  "actions": ["DOCUMENT_UPLOAD", "…"] } }
+```
+
+`actions` (the actions recorded in this organization) is included on the first page only.
+
+---
+
+### GET /api/organizations/:organizationId/analytics
+
+Phase 5.5. **Admin only.** Organization-wide counts for `?days=7|30|90` (default 30); no message
+text, titles or per-person figures (conversations are private to their creator).
+
+```json
+{ "status": "success", "data": {
+  "periodDays": 30, "generatedAt": "…",
+  "documents": { "total": 12, "byStatus": { "ready": 10, "failed": 2 }, "storageBytes": 1048576 },
+  "processing": { "succeeded": 14, "failed": 2, "medianSeconds": 18.5 },
+  "chat": { "questions": 120, "answers": 118, "activeUsers": 4, "conversations": 30, "failedAnswers": 2 },
+  "questionsByDay": [ { "day": "2026-12-10", "questions": 7 } ] } }
+```
+
 ---
 
 ## Document Endpoints
@@ -284,6 +366,10 @@ List all organizations the authenticated user is a member of.
 All document endpoints require `Authorization` + `X-Organization-Id`.
 
 ### POST /api/documents
+
+Since Phase 5.3 the response's `document` has `duplicateOf`: `null`, or
+`{ id, filename, createdAt }` of an earlier live document with identical content in this
+organization (the upload still succeeds; the audit entry records `duplicateOf`).
 
 Upload a document (PDF or DOCX). Triggers async processing pipeline.
 
@@ -326,6 +412,14 @@ Upload a document (PDF or DOCX). Triggers async processing pipeline.
 
 List documents for the current organization. Supports `?page=1&limit=20`.
 
+Optional (Phase 5.1; invalid values are `400`, unknown parameters are ignored):
+- `search` — part of the name, case-insensitive (≤ 100 characters; `%` and `_` match literally)
+- `status` — `ready`, `failed` or `pending` (uploading, queued or processing)
+- `type` — `pdf` or `docx`
+- `sort` — `newest` (default), `oldest`, `name`, `size`
+
+`pagination.totalCount` counts the filtered set.
+
 **RBAC:** admin, member, viewer
 
 **Response `200`:**
@@ -354,7 +448,9 @@ Get document metadata.
 
 ### GET /api/documents/:documentId/processing
 
-Get document processing status and chunk count.
+Get document processing status and chunk count. Since Phase 5.3 the response also has
+`history`: every processing run, newest first (at most 20), each
+`{ id, status, stage, attempts, queuedAt, startedAt, finishedAt, durationMs }` (no error text).
 
 **RBAC:** admin, member, viewer
 
@@ -431,6 +527,10 @@ Re-trigger processing for a failed document (re-extract, re-chunk, re-embed with
 
 Execute a single-turn RAG question against the organization's indexed documents.
 
+Optional `documentIds` (Phase 5.4): up to 20 document ids; only those documents are searched.
+An id of another organization or of a deleted document matches nothing (the normal no-context
+answer). A malformed list is `400`. The same field is accepted by both chat message endpoints.
+
 **Authentication:** Required | **RBAC:** admin, member, viewer
 
 > For multi-turn conversations, use `POST /api/conversations/:id/messages` instead.
@@ -487,6 +587,9 @@ Execute a single-turn RAG question against the organization's indexed documents.
 ## Conversation Endpoints
 
 Multi-turn persistent chat with RAG-grounded answers. All endpoints require `Authorization` + `X-Organization-Id`.
+
+**Conversations are private to their creator (Phase 5.2).** Every endpoint below sees only the
+caller's own conversations; another member's conversation (admins included) answers `404`.
 
 ### POST /api/conversations
 

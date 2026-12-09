@@ -193,6 +193,7 @@ function createWorkerMaintenance({
 } = {}) {
   const { relayPendingOutbox } = require('../queue/outbox.relay');
   const { recoverStaleJobs } = require('./job-recovery');
+  const { sweepDeletedDocuments } = require('../documents/document-cleanup');
   return createMaintenanceScheduler({
     intervalMs,
     followUpDelayMs,
@@ -233,6 +234,12 @@ function createWorkerMaintenance({
         followUpIf: (r) => Boolean(r && (r.requeued > 0 || r.backlogRemaining)),
         onError: (err) => logger.error('Stale-job recovery sweep failed', { error: err }),
       },
+      {
+        // Phase 5.3: retry storage/vector cleanup of deleted documents (document-cleanup.js).
+        name: 'documentCleanup',
+        run: async () => sweepDeletedDocuments(),
+        onError: (err) => logger.error('Deleted-document cleanup sweep failed', { error: err }),
+      },
     ],
     onRun: ({ reason, durationMs, results }) => {
       const relay = results.outboxRelay;
@@ -243,6 +250,9 @@ function createWorkerMaintenance({
         relayed: relay && relay.ok ? relay.result.relayed : null,
         recovered: sweep && sweep.ok && sweep.result
           ? { requeued: sweep.result.requeued, failed: sweep.result.failed, superseded: sweep.result.superseded }
+          : null,
+        documentCleanup: results.documentCleanup && results.documentCleanup.ok && results.documentCleanup.result
+          ? { cleaned: results.documentCleanup.result.cleaned, failed: results.documentCleanup.result.failed }
           : null,
         backlogRemaining: Boolean((relay && relay.ok && relay.result.backlogRemaining)
           || (sweep && sweep.ok && sweep.result.backlogRemaining)),

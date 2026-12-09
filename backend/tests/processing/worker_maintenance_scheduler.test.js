@@ -254,6 +254,7 @@ describe('createWorkerMaintenance wiring (tasks stubbed)', () => {
     jest.isolateModules(() => {
       jest.doMock('../../src/queue/outbox.relay', () => ({ relayPendingOutbox: jest.fn(async () => { throw new Error('broker down'); }) }));
       jest.doMock('../../src/workers/job-recovery', () => ({ recoverStaleJobs: jest.fn(async () => ({ requeued: 0, failed: 1, superseded: 0, jobs: [] })) }));
+      jest.doMock('../../src/documents/document-cleanup', () => ({ sweepDeletedDocuments: jest.fn(async () => ({ cleaned: 0, failed: 0, candidates: 0 })) }));
       const { createWorkerMaintenance: create } = require('../../src/workers/maintenance-scheduler');
       global.__p44 = { s: create({ intervalMs: 1000 }), log: require('../../src/observability/logger') };
     });
@@ -270,6 +271,7 @@ describe('createWorkerMaintenance wiring (tasks stubbed)', () => {
     await s.stop();
     jest.dontMock('../../src/queue/outbox.relay');
     jest.dontMock('../../src/workers/job-recovery');
+    jest.dontMock('../../src/documents/document-cleanup');
   });
 
   test('the relay runs with the 30 s minimum age (never races the API direct publish)', async () => {
@@ -277,6 +279,7 @@ describe('createWorkerMaintenance wiring (tasks stubbed)', () => {
     jest.isolateModules(() => {
       jest.doMock('../../src/queue/outbox.relay', () => ({ relayPendingOutbox: jest.fn(async (o) => { relayArgs = o; return 0; }) }));
       jest.doMock('../../src/workers/job-recovery', () => ({ recoverStaleJobs: jest.fn(async () => ({ requeued: 0, failed: 0, superseded: 0, jobs: [] })) }));
+      jest.doMock('../../src/documents/document-cleanup', () => ({ sweepDeletedDocuments: jest.fn(async () => ({ cleaned: 0, failed: 0, candidates: 0 })) }));
       const { createWorkerMaintenance: create } = require('../../src/workers/maintenance-scheduler');
       global.__p44 = create({ intervalMs: 1000 });
     });
@@ -287,6 +290,7 @@ describe('createWorkerMaintenance wiring (tasks stubbed)', () => {
     await s.stop();
     jest.dontMock('../../src/queue/outbox.relay');
     jest.dontMock('../../src/workers/job-recovery');
+    jest.dontMock('../../src/documents/document-cleanup');
   });
 
   test('tasks receive the run reason and a stop check', async () => {
@@ -326,6 +330,7 @@ function stubbedMaintenance({ relayCounts = [0], sweepSizes = [0], relayImpl = n
         return { requeued: n, failed: 0, superseded: 0, jobs: Array.from({ length: n }, (_, i) => ({ id: i })) };
       }),
     }));
+    jest.doMock('../../src/documents/document-cleanup', () => ({ sweepDeletedDocuments: jest.fn(async () => ({ cleaned: 0, failed: 0, candidates: 0 })) }));
     const { createWorkerMaintenance: create } = require('../../src/workers/maintenance-scheduler');
     const log = require('../../src/observability/logger');
     const lines = [];
@@ -334,6 +339,7 @@ function stubbedMaintenance({ relayCounts = [0], sweepSizes = [0], relayImpl = n
   });
   jest.dontMock('../../src/queue/outbox.relay');
   jest.dontMock('../../src/workers/job-recovery');
+  jest.dontMock('../../src/documents/document-cleanup');
   const summaries = () => out.lines.map((l) => JSON.parse(l)).filter((e) => e.message === 'worker.maintenance.run');
   return { ...out, relayCalls, sweepCalls, summaries };
 }

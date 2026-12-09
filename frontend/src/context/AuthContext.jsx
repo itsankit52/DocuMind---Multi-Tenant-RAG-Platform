@@ -119,11 +119,11 @@ export function AuthProvider({ children }) {
     await loadSessionAfterSignIn();
   }, [loadSessionAfterSignIn]);
 
+  // Phase 5.2: sign-up only emails a confirmation link; the account exists (and the user can sign
+  // in) after the link is used on /verify-email. No session is started here.
   const register = useCallback(async ({ email, password, fullName }) => {
     await authApi.register({ email, password, fullName: fullName || undefined });
-    await authApi.login({ email, password });
-    await loadSessionAfterSignIn();
-  }, [loadSessionAfterSignIn]);
+  }, []);
 
   const logout = useCallback(async () => {
     try { await authApi.logout(); } catch { /* clear local state regardless */ }

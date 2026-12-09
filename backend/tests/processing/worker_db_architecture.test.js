@@ -131,15 +131,17 @@ describe('migration 013: catalog', () => {
     expect(elsewhere).toEqual([]);
   });
 
-  test('documind_worker_router: NOLOGIN, no members, reads exactly five job columns via a SELECT-only policy', async () => {
+  test('documind_worker_router: NOLOGIN, no members, reads five job columns (013) and five document columns (020) via SELECT-only policies', async () => {
     const { rows: [r] } = await pool.query(
       "SELECT rolcanlogin, rolsuper, rolbypassrls, (SELECT count(*)::int FROM pg_auth_members WHERE roleid = 'documind_worker_router'::regrole AND NOT (member = (SELECT datdba FROM pg_database WHERE datname = current_database()) AND NOT (SELECT rolsuper FROM pg_roles WHERE oid = (SELECT datdba FROM pg_database WHERE datname = current_database())))) AS members FROM pg_roles WHERE rolname = 'documind_worker_router'");
     expect(r).toEqual({ rolcanlogin: false, rolsuper: false, rolbypassrls: false, members: 0 });
     const { rows: cols } = await pool.query(
       `SELECT table_name, column_name, privilege_type FROM information_schema.column_privileges
-       WHERE grantee = 'documind_worker_router' ORDER BY column_name`);
-    expect(cols.map(c => [c.table_name, c.column_name, c.privilege_type])).toEqual(
-      ['id', 'locked_at', 'organization_id', 'status', 'updated_at'].map(c => ['document_processing_jobs', c, 'SELECT']));
+       WHERE grantee = 'documind_worker_router' ORDER BY table_name, column_name`);
+    expect(cols.map(c => [c.table_name, c.column_name, c.privilege_type])).toEqual([
+      ...['id', 'locked_at', 'organization_id', 'status', 'updated_at'].map(c => ['document_processing_jobs', c, 'SELECT']),
+      ...['cleanup_attempts', 'cleanup_completed_at', 'deleted_at', 'id', 'organization_id'].map(c => ['documents', c, 'SELECT']),
+    ]);
     const { rows: pol } = await pool.query(
       "SELECT policyname, roles::text[] AS roles, cmd, qual, with_check FROM pg_policies WHERE tablename = 'document_processing_jobs' ORDER BY policyname");
     expect(pol.map(p => p.policyname)).toEqual(['tenant_isolation_doc_jobs', 'worker_router_stale_scan']);

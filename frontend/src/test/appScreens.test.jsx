@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { CitationList } from '../components/CitationList';
@@ -45,23 +45,49 @@ describe('Dashboard', () => {
 });
 
 describe('Documents filters', () => {
-  it('searches, filters by type and status over the loaded documents', async () => {
-    documentApi.list.mockResolvedValue({
-      documents: [doc(), doc({ id: 'd2', filename: 'handbook.docx', mime_type: DOCX }), doc({ id: 'd3', filename: 'broken.pdf', status: 'failed' })],
-      pagination: { totalCount: 3 },
+  // Phase 5.1: search, filters and sort are sent to the server; the mock plays the server.
+  it('searches, filters by type and status and sorts on the server', async () => {
+    const all = [doc(), doc({ id: 'd2', filename: 'handbook.docx', original_name: 'handbook.docx', mime_type: DOCX }),
+      doc({ id: 'd3', filename: 'broken.pdf', original_name: 'broken.pdf', status: 'failed' })];
+    documentApi.list.mockImplementation(({ search, type, status } = {}) => {
+      const documents = all.filter(d => (!search || d.filename.includes(search))
+        && (!type || (type === 'docx') === (d.mime_type === DOCX))
+        && (!status || d.status === status));
+      return Promise.resolve({ documents, pagination: { totalCount: documents.length } });
     });
     const user = userEvent.setup();
     renderApp('/documents');
     expect(await screen.findAllByRole('row')).toHaveLength(4);
+    expect(documentApi.list).toHaveBeenLastCalledWith({ page: 1, limit: 50 });
+
     await user.type(screen.getByLabelText('Search documents'), 'hand');
-    expect(screen.getAllByRole('row')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2));
+    expect(documentApi.list).toHaveBeenLastCalledWith({ page: 1, limit: 50, search: 'hand' });
+
     await user.clear(screen.getByLabelText('Search documents'));
-    await user.selectOptions(screen.getByLabelText('File type'), 'PDF');
+    await user.selectOptions(screen.getByLabelText('File type'), 'pdf');
     await user.selectOptions(screen.getByLabelText('Processing status'), 'failed');
+    await waitFor(() => expect(documentApi.list).toHaveBeenLastCalledWith({ page: 1, limit: 50, type: 'pdf', status: 'failed' }));
+    await waitFor(() => expect(screen.getAllByRole('row')).toHaveLength(2));
     const rows = screen.getAllByRole('row');
-    expect(rows).toHaveLength(2);
     expect(within(rows[1]).getByText('broken.pdf')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'View broken.pdf' })).toHaveAttribute('href', '/documents/d3');
+
+    await user.selectOptions(screen.getByLabelText('Sort'), 'name');
+    await waitFor(() => expect(documentApi.list).toHaveBeenLastCalledWith({ page: 1, limit: 50, type: 'pdf', status: 'failed', sort: 'name' }));
+  });
+
+  it('a filter with no matches keeps the filters visible and says so', async () => {
+    documentApi.list.mockImplementation(({ status } = {}) => Promise.resolve(status
+      ? { documents: [], pagination: { totalCount: 0 } }
+      : { documents: [doc()], pagination: { totalCount: 1 } }));
+    const user = userEvent.setup();
+    renderApp('/documents');
+    await screen.findAllByRole('row');
+    await user.selectOptions(screen.getByLabelText('Processing status'), 'failed');
+    expect(await screen.findByText('No matching documents')).toBeInTheDocument();
+    expect(screen.getByLabelText('Processing status')).toHaveValue('failed');
+    expect(screen.queryByText('No documents yet')).not.toBeInTheDocument();
   });
 });
 

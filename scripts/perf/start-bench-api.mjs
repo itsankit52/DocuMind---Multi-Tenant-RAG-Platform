@@ -12,7 +12,8 @@
  */
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -55,7 +56,11 @@ const env = {
   RABBITMQ_EXCHANGE: ISOLATED.RABBITMQ_EXCHANGE,
   PORT: ISOLATED.PORT,
   METRICS_ENABLED: 'true',
+  // Phase 5.2+: sign-up completes through the emailed link. The isolated API uses the development
+  // "log" provider; its email lines are copied to BENCH_MAIL_LOG for bench-fixtures.mjs.
+  EMAIL_PROVIDER: 'log',
 };
+export const BENCH_MAIL_LOG = path.join(os.tmpdir(), 'documind-bench-mail.log');
 delete env.WORKER_DATABASE_URL; // API never uses it; avoid inheriting anything unexpected
 
 async function verify() {
@@ -97,7 +102,18 @@ checks.forEach((c) => console.log(`verified ${c}`));
 if (process.argv.includes('--verify')) process.exit(0);
 
 console.log(`starting isolated API on 127.0.0.1:${ISOLATED.PORT} (pid follows)`);
-const child = spawn(process.execPath, ['src/server.js'], { cwd: BACKEND, env, stdio: 'inherit' });
+writeFileSync(BENCH_MAIL_LOG, '');
+const child = spawn(process.execPath, ['src/server.js'], { cwd: BACKEND, env, stdio: ['inherit', 'pipe', 'inherit'] });
+let pending = '';
+child.stdout.on('data', (chunk) => {
+  process.stdout.write(chunk);
+  pending += chunk.toString('utf8');
+  const lines = pending.split('\n');
+  pending = lines.pop();
+  for (const line of lines) {
+    if (line.includes('Email (development log provider)')) appendFileSync(BENCH_MAIL_LOG, `${line}\n`);
+  }
+});
 console.log(`api pid=${child.pid}`);
 const stop = () => child.kill('SIGTERM');
 process.on('SIGINT', stop);

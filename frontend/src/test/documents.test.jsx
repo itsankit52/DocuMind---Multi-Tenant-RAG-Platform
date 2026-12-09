@@ -81,6 +81,19 @@ describe('Documents page', () => {
     expect(screen.getByTestId('doc-status')).toHaveTextContent('Queued');
   });
 
+  it('says so when the same file was uploaded before (Phase 5.3)', async () => {
+    documentApi.upload.mockResolvedValue({ document: {
+      id: 'n2', original_name: 'report.pdf', status: 'uploaded',
+      duplicateOf: { id: 'old', filename: 'report-2025.pdf', createdAt: '2026-01-01T00:00:00Z' },
+    } });
+    renderApp('/documents');
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Upload document' }));
+    await user.upload(screen.getByLabelText(/Upload a document/), pdf());
+    await user.click(screen.getByRole('button', { name: 'Upload' }));
+    expect(await screen.findByText(/already in this workspace as "report-2025.pdf"/)).toBeInTheDocument();
+  });
+
   it('shows the server reason when an upload fails', async () => {
     documentApi.upload.mockRejectedValue(toApiError(413, 'File size exceeds maximum limit of 10MB.'));
     renderApp('/documents');

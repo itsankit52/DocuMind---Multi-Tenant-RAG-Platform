@@ -79,6 +79,7 @@ app.get('/metrics', metricsHandler);
 const ragRateLimiter = rateLimiter({
   windowMs: 60 * 1000,
   max: 60,
+  memoryFallback: true, // Phase 5.2 (M3): keep a limit while Redis is unreachable
   keyGenerator: (req) => `ratelimit:rag:${req.tenantId || req.ip}:${rateLimiter.routeKey(req)}`,
 });
 

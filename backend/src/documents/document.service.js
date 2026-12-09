@@ -3,7 +3,6 @@ const { uuidv7 } = require('uuidv7');
 const minioService = require('../storage/minio.service');
 const rabbitmqService = require('../queue/rabbitmq.service');
 const { withPublishTimeout } = require('../queue/publish-timeout');
-const qdrantService = require('../vector/qdrant.service');
 const docRepo = require('../repositories/document.repository');
 const jobRepo = require('../repositories/job.repository');
 const chunkRepo = require('../repositories/chunk.repository');
@@ -13,6 +12,7 @@ const { withTenantTransaction } = require('../db/transaction');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const { isDocx, declaredSizeProblem } = require('./docx-signature');
+const { cleanupDeletedDocument } = require('./document-cleanup');
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const extensionOf = (name) => (String(name || '').includes('.') ? String(name).split('.').pop().toLowerCase() : '');
@@ -136,6 +136,8 @@ class DocumentService {
     let result;
     try {
       result = await withTenantTransaction(orgId, async (client) => {
+        // Phase 5.3: same content already in this organization → upload anyway, but say so.
+        const duplicate = await docRepo.findDuplicateByChecksum(client, checksum);
         const doc = await docRepo.createDocument(client, {
           id: documentId,
           organizationId: orgId,
@@ -185,10 +187,11 @@ class DocumentService {
             mimeType,
             checksum,
             jobId: job.id,
+            ...(duplicate ? { duplicateOf: duplicate.id } : {}),
           },
         }, client); // same transaction as the change it records
 
-        return { doc, job, outbox, jobPayload };
+        return { doc, job, outbox, jobPayload, duplicate };
       });
     } catch (dbErr) {
       // Consistency cleanup: delete uploaded MinIO object if DB insert fails
@@ -217,15 +220,18 @@ class DocumentService {
         status: result.job.status,
         stage: result.job.stage,
       },
+      duplicateOf: result.duplicate
+        ? { id: result.duplicate.id, filename: result.duplicate.filename, createdAt: result.duplicate.created_at }
+        : null,
     };
   }
 
   /**
    * List documents for the current tenant.
    */
-  async listDocuments({ orgId, page, limit }) {
+  async listDocuments({ orgId, page, limit, search, status, type, sort }) {
     return await withTenantTransaction(orgId, async (client) => {
-      return await docRepo.listByOrganization(client, { page, limit });
+      return await docRepo.listByOrganization(client, { page, limit, search, status, type, sort });
     });
   }
 
@@ -254,6 +260,7 @@ class DocumentService {
 
       const latestJob = await jobRepo.getLatestByDocumentId(client, documentId);
       const chunkCount = await chunkRepo.countByDocumentId(client, documentId);
+      const history = await jobRepo.listByDocumentId(client, documentId);
 
       return {
         documentId: doc.id,
@@ -272,6 +279,17 @@ class DocumentService {
             }
           : null,
         chunkCount,
+        // Phase 5.3: every processing run, newest first (no error text: see `job.errorLog`).
+        history: history.map(j => ({
+          id: j.id,
+          status: j.status,
+          stage: j.stage,
+          attempts: j.attempts,
+          queuedAt: j.created_at,
+          startedAt: j.started_at,
+          finishedAt: j.finished_at,
+          durationMs: j.started_at && j.finished_at ? new Date(j.finished_at) - new Date(j.started_at) : null,
+        })),
       };
     });
   }
@@ -401,23 +419,11 @@ class DocumentService {
       return { doc, deletedDoc };
     }));
 
-    // Post-commit cleanup: failures are logged, never surfaced — the document is already
-    // gone for users and the retrieval path ignores vectors of deleted documents.
-    try {
-      await minioService.deleteObject(doc.storage_key);
-    } catch (minioErr) {
-      console.warn(`[MinIO] Warning: object cleanup failed for doc ${documentId}:`, minioErr.message);
-    }
-    // Current versioned collection, plus the pre-migration collection while it is retained
-    // (QDRANT_LEGACY_COLLECTION), so a deleted document leaves no vectors in either.
-    const vectorCollections = [env.QDRANT_COLLECTION, env.QDRANT_LEGACY_COLLECTION].filter(Boolean);
-    for (const collectionName of vectorCollections) {
-      try {
-        await qdrantService.deleteByDocument({ organizationId: orgId, documentId, collectionName, ignoreMissingCollection: true });
-      } catch (qdrantErr) {
-        console.warn(`[Qdrant] Warning: vector cleanup failed for doc ${documentId} in '${collectionName}':`, qdrantErr.message);
-      }
-    }
+    // Post-commit cleanup of the stored file and the vectors (current and legacy collections).
+    // Never surfaced: the document is already gone for users and retrieval ignores vectors of
+    // deleted documents. A failure is recorded and retried by the worker (Phase 5.3,
+    // document-cleanup.js) instead of only being logged.
+    await cleanupDeletedDocument({ organizationId: orgId, documentId, storageKey: doc.storage_key });
 
     return deletedDoc;
   }

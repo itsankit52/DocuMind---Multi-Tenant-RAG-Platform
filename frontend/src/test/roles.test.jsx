@@ -166,25 +166,11 @@ describe('Members page (admin)', () => {
     expect(screen.getByLabelText('Role for bob@example.com')).toHaveValue('member');
   });
 
-  it('adds a registered user by email with a role', async () => {
-    organizationApi.saveMember.mockResolvedValue({ membership: {} });
+  it('has no add-by-email form: new members join through invitations (Phase 5.2)', async () => {
     renderApp('/settings/members');
-    const user = userEvent.setup();
-    const form = within(await screen.findByRole('form', { name: 'Add member' }));
-    await user.type(form.getByLabelText('Email'), 'new@example.com');
-    await user.selectOptions(form.getByLabelText('Role'), 'viewer');
-    await user.click(form.getByRole('button', { name: 'Add member' }));
-    expect(organizationApi.saveMember).toHaveBeenCalledWith(ORG_A.organization_id, { email: 'new@example.com', role: 'viewer' });
-    expect(await screen.findByText('new@example.com was added as Viewer.')).toBeInTheDocument();
-  });
-
-  it('shows the backend reason when the user is not registered', async () => {
-    organizationApi.saveMember.mockRejectedValue(toApiError(404, 'User with email x@example.com not found. They must register first.'));
-    renderApp('/settings/members');
-    const user = userEvent.setup();
-    const form = within(await screen.findByRole('form', { name: 'Add member' }));
-    await user.type(form.getByLabelText('Email'), 'x@example.com');
-    await user.click(form.getByRole('button', { name: 'Add member' }));
-    expect(await form.findByRole('alert')).toHaveTextContent('They must register first.');
+    expect(await screen.findByLabelText('Role for bob@example.com')).toBeInTheDocument();
+    expect(screen.queryByRole('form', { name: 'Add member' })).not.toBeInTheDocument();
+    expect(screen.getByText(/join through an invitation/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Invite member/ })).toHaveAttribute('href', '/settings/invitations');
   });
 });

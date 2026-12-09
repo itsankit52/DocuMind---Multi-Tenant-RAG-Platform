@@ -121,7 +121,7 @@ test('members: role change and removal work, with their audit entries in the rig
   const admin = as(orgA.users.admin.token);
   const change = await admin.post(`/api/organizations/${orgA.orgId}/members`)
     .send({ email: 'apiflow-a_viewer@documind.test', role: 'member' });
-  expect(change.status).toBe(201);
+  expect(change.status).toBe(200); // Phase 5.2: role change only (no adding by email)
   const removed = await admin.del(`/api/organizations/${orgA.orgId}/members/${orgA.users.viewer.id}`);
   expect(removed.status).toBe(200);
   expect((await as(orgA.users.viewer.token, orgA.orgId).get('/api/documents')).status).toBe(403);

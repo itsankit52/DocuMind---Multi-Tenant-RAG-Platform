@@ -41,6 +41,19 @@ const DEV_REDACTIONS = [
   [/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[REDACTED_EMAIL]'],
 ];
 
+/**
+ * Credential-only redaction (Phase 5.6 audit metadata): URL credentials, bearer tokens, JWTs,
+ * configured secrets, key=value credential pairs and invitation-token shaped values. Unlike
+ * redactForClient it keeps email addresses and SHA-256 digests, which audit entries record on
+ * purpose (who was invited; a document's checksum).
+ */
+function redactCredentials(value) {
+  let out = logger.redactString(String(value || ''));
+  for (const secret of configuredSecrets()) out = out.split(secret).join('[REDACTED]');
+  for (const [pattern, replacement] of DEV_REDACTIONS.slice(0, 2)) out = out.replace(pattern, replacement);
+  return out;
+}
+
 function redactForClient(value) {
   let out = logger.redactString(String(value || '')); // URL credentials, bearer tokens, JWTs
   for (const secret of configuredSecrets()) out = out.split(secret).join('[REDACTED]');
@@ -111,4 +124,4 @@ function createErrorHandler({ developmentDiagnostics = false } = {}) {
 
 // redactForClient is also used for rate-limiter log messages (configured secrets, URL
 // credentials, key=value credentials, token/hash/email shapes).
-module.exports = { createErrorHandler, developmentDiagnosticsEnabled, redactForClient };
+module.exports = { createErrorHandler, developmentDiagnosticsEnabled, redactForClient, redactCredentials };

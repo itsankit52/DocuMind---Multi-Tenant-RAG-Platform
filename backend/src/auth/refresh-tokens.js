@@ -86,7 +86,9 @@ async function rotate(token) {
       if (!(row.replaced_by && row.within_grace)) {
         await client.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [row.family_id]);
         await client.query('COMMIT');
-        throw new RefreshTokenError('reused');
+        const reused = new RefreshTokenError('reused');
+        reused.userId = row.user_id; // for the user's security events (Phase 5.6); never sent to clients
+        throw reused;
       }
       const next = await issue(row.user_id, { familyId: row.family_id, db: client });
       await client.query('COMMIT');
@@ -117,9 +119,14 @@ async function revokeFamily(token) {
   return rowCount > 0;
 }
 
+/** The user id inside a validly signed refresh token (expired allowed), or null. */
+function userIdOf(token) {
+  try { return verify(token, { ignoreExpiration: true }).userId; } catch (_) { return null; }
+}
+
 /** Revoke every refresh token of a user (e.g. account deactivated). */
 async function revokeAllForUser(userId) {
   await pool.query('UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
 }
 
-module.exports = { issue, rotate, revokeFamily, revokeAllForUser, RefreshTokenError, REUSE_GRACE_MS, hashOf };
+module.exports = { issue, rotate, revokeFamily, revokeAllForUser, userIdOf, RefreshTokenError, REUSE_GRACE_MS, hashOf };

@@ -4,8 +4,20 @@ const env = require('../config/env');
 const documentService = require('./document.service');
 const { checkRole } = require('../middleware/rbac');
 const AppError = require('../utils/AppError');
+const zod = require('zod');
+const rateLimiter = require('../middleware/rate-limiter');
 
 const router = express.Router();
+
+// Phase 5.2 (M3): uploads and reprocessing start paid embedding work, so each user gets one shared
+// budget per organization. Runs before multer, so a refused upload is not read or stored. Keeps
+// counting in memory while Redis is unreachable instead of failing open.
+const ingestRateLimiter = rateLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: env.DOCUMENT_INGEST_RATE_LIMIT,
+  memoryFallback: true,
+  keyGenerator: (req) => `ratelimit:ingest:${req.tenantId}:${req.user.id}`,
+});
 
 // Configure Multer for in-memory handling with size limit
 const maxSizeBytes = (env.MAX_FILE_SIZE_MB || 10) * 1024 * 1024;
@@ -39,7 +51,7 @@ function uploadSingleFile(req, res, next) {
 }
 
 // 1. Upload document (Admin & Member only)
-router.post('/', checkRole(['admin', 'member']), uploadSingleFile, async (req, res, next) => {
+router.post('/', checkRole(['admin', 'member']), ingestRateLimiter, uploadSingleFile, async (req, res, next) => {
   try {
     const orgId = res.locals.tenantId || req.tenantId;
     const userId = req.user.id;
@@ -65,16 +77,34 @@ router.post('/', checkRole(['admin', 'member']), uploadSingleFile, async (req, r
   }
 });
 
+const listQuerySchema = zod.object({
+  page: zod.string().max(10).optional(),
+  limit: zod.string().max(10).optional(),
+  search: zod.string().max(100, 'Search is limited to 100 characters.').optional(),
+  status: zod.enum(['ready', 'failed', 'pending']).optional(),
+  type: zod.enum(['pdf', 'docx']).optional(),
+  sort: zod.enum(['newest', 'oldest', 'name', 'size']).optional(),
+});
+
 // 2. List documents (Admin, Member, Viewer)
 router.get('/', checkRole(['admin', 'member', 'viewer']), async (req, res, next) => {
   try {
     const orgId = res.locals.tenantId || req.tenantId;
-    const { page, limit } = req.query;
+    // Phase 5.1: optional search/filter/sort (unknown parameters are ignored, as before)
+    const parsed = listQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      return next(AppError.fromZod(parsed.error));
+    }
+    const { page, limit, search, status, type, sort } = parsed.data;
 
     const result = await documentService.listDocuments({
       orgId,
       page,
       limit,
+      search,
+      status,
+      type,
+      sort,
     });
 
     res.status(200).json({
@@ -205,7 +235,7 @@ router.get('/:documentId/processing', checkRole(['admin', 'member', 'viewer']), 
 });
 
 // 8. Trigger document reprocessing (Admin & Member only)
-router.post('/:documentId/reprocess', checkRole(['admin', 'member']), async (req, res, next) => {
+router.post('/:documentId/reprocess', checkRole(['admin', 'member']), ingestRateLimiter, async (req, res, next) => {
   try {
     const orgId = res.locals.tenantId || req.tenantId;
     const { documentId } = req.params;

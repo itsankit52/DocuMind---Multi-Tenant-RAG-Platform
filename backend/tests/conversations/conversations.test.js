@@ -947,7 +947,7 @@ describe('L. PostgreSQL RLS Direct DB Verification', () => {
 
     // Clean up
     await withTenantTransaction(orgAId, async (client) => {
-      return convRepo.softDeleteConversation(client, inserted.id);
+      return convRepo.softDeleteConversation(client, inserted.id, adminAId);
     });
   });
 

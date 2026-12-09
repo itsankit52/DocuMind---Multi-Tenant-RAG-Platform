@@ -6,6 +6,7 @@ const { pool } = require('../../src/db');
 const { withTenantTransaction } = require('../../src/db/transaction');
 const env = require('../../src/config/env');
 const { getRedisClient } = require('../../src/middleware/rate-limiter');
+const { latestVerificationToken } = require('../auth/signup.helpers');
 
 describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
   let orgAId, orgBId;
@@ -164,7 +165,7 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
       expect(res.status).toBe(401);
     });
 
-    test('Valid registration creates user and returns 201 without password hash', async () => {
+    test('Registration creates nothing until the emailed link is used; no password hash is returned', async () => {
       const res = await supertest(app)
         .post('/api/auth/register')
         .send({
@@ -173,14 +174,15 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
           fullName: 'New Test User',
         });
 
-      expect(res.status).toBe(201);
-      expect(res.body.status).toBe('success');
-      expect(res.body.data.user.email).toBe('newuser@test.com');
-      expect(res.body.data.user.password_hash).toBeUndefined();
-      expect(res.body.data.user.password).toBeUndefined();
+      expect([res.status, res.body.status, res.body.data.verificationRequired]).toEqual([202, 'success', true]);
+      expect(JSON.stringify(res.body)).not.toMatch(/password|hash|argon/i);
+      const count = async () => (await pool.query("SELECT 1 FROM users WHERE email = 'newuser@test.com'")).rowCount;
+      expect(await count()).toBe(0);
+      expect((await supertest(app).post('/api/auth/verify-email').send({ token: latestVerificationToken('newuser@test.com') })).status).toBe(200);
+      expect(await count()).toBe(1);
     });
 
-    test('Duplicate registration is rejected (400)', async () => {
+    test('Duplicate registration answers like a new one (202) and creates nothing', async () => {
       const res = await supertest(app)
         .post('/api/auth/register')
         .send({
@@ -189,8 +191,8 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
           fullName: 'Alice Clone',
         });
 
-      expect(res.status).toBe(400);
-      expect(res.body.status).toBe('fail');
+      expect([res.status, res.body.status]).toEqual([202, 'success']);
+      expect((await pool.query("SELECT 1 FROM users WHERE email = 'alice@test.com'")).rowCount).toBe(1);
     });
 
     test('Valid login sets HttpOnly cookies and returns 200', async () => {
@@ -396,7 +398,7 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
     test('G5. ADMIN changes a member role; the change is visible in the member list', async () => {
       const res = await requestWithAuth(aliceToken, orgAId)
         .post(`/api/organizations/${orgAId}/members`).send({ email: 'viewer@test.com', role: 'member' });
-      expect(res.status).toBe(201);
+      expect(res.status).toBe(200);
       const list = await requestWithAuth(aliceToken, orgAId).get(`/api/organizations/${orgAId}/members`);
       expect(list.body.data.members.find(m => m.id === viewerId).role).toBe('member');
       // restore
@@ -415,10 +417,10 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
       // Org A: Alice and Eve are admins — demoting Eve is fine, then restore
       const demote = await requestWithAuth(aliceToken, orgAId)
         .post(`/api/organizations/${orgAId}/members`).send({ email: 'eve@test.com', role: 'member' });
-      expect(demote.status).toBe(201);
+      expect(demote.status).toBe(200);
       const restore = await requestWithAuth(aliceToken, orgAId)
         .post(`/api/organizations/${orgAId}/members`).send({ email: 'eve@test.com', role: 'admin' });
-      expect(restore.status).toBe(201);
+      expect(restore.status).toBe(200);
     });
   });
 

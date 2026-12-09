@@ -105,15 +105,9 @@ describe('/invite route', () => {
     expect(JSON.stringify(routerStates)).not.toContain(TOKEN);
   });
 
-  it('registration continues to the invitation, and accepting enters the new organization', async () => {
-    authApi.me
-      .mockRejectedValueOnce(unauthorized())
-      .mockResolvedValueOnce({ user: USER, organizations: [] })
-      .mockResolvedValue({ user: USER, organizations: [ORG_B] });
-    authApi.register.mockResolvedValue({ user: USER });
-    authApi.login.mockResolvedValue({ user: USER });
-    invitationApi.preview.mockResolvedValue(PREVIEW);
-    invitationApi.accept.mockResolvedValue(ACCEPTED);
+  it('registration from an invitation asks for email confirmation and says to reopen the invitation', async () => {
+    authApi.me.mockRejectedValue(unauthorized());
+    authApi.register.mockResolvedValue({ verificationRequired: true });
     openInviteLink();
     const user = userEvent.setup();
     await user.click(await screen.findByRole('link', { name: 'Create an account' }));
@@ -121,9 +115,11 @@ describe('/invite route', () => {
     await user.type(screen.getByLabelText('Password'), 'Password123!');
     await user.type(screen.getByLabelText('Confirm password'), 'Password123!');
     await user.click(screen.getByRole('button', { name: 'Create account' }));
-    await user.click(await screen.findByRole('button', { name: 'Accept invitation' }));
-    expect(await screen.findByText("You're now a member of Beta Labs.")).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Dashboard' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument();
+    expect(screen.getByText(/open your invitation link again/)).toBeInTheDocument();
+    expect(authApi.login).not.toHaveBeenCalled();
+    expect(invitationApi.accept).not.toHaveBeenCalled();
+    expectNoTokenAnywhere();
   });
 
   it('shows organization, inviter, role and expiry; preview never accepts', async () => {

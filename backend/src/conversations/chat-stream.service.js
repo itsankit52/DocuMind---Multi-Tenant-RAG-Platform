@@ -29,6 +29,7 @@ const messageRepo = require('../repositories/message.repository');
 const citationRepo = require('../repositories/citation.repository');
 const auditRepo = require('../repositories/audit.repository');
 const ragService = require('../rag/rag.service');
+const retrievalService = require('../rag/retrieval.service');
 const llmService = require('../llm/llm.service');
 const chatService = require('./chat.service');
 const AppError = require('../utils/AppError');
@@ -95,7 +96,7 @@ class ChatStreamService {
    *
    * @returns {Promise<object>} prepared context; `replay` is set for an idempotent duplicate
    */
-  async prepareStream({ organizationId, userId, conversationId, content, idempotencyKey }) {
+  async prepareStream({ organizationId, userId, conversationId, content, idempotencyKey, documentIds }) {
     const receivedAt = process.hrtime.bigint(); // Phase 3.6: start of the first-token clock
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
@@ -109,6 +110,7 @@ class ChatStreamService {
     if (!content || typeof content !== 'string' || content.trim().length === 0) {
       throw new AppError('Message content is required.', 400);
     }
+    const documentScope = retrievalService.validateDocumentScope(documentIds); // Phase 5.4
 
     const trimmedContent = content.trim();
     const maxLen = env.CHAT_MAX_QUESTION_LENGTH || 1000;
@@ -126,7 +128,7 @@ class ChatStreamService {
     const { conversation, existingUserMsg, replay, historyMessages } = await withTenantTransaction(
       organizationId,
       async (client) => {
-        const conv = await convRepo.findConversationById(client, conversationId);
+        const conv = await convRepo.findConversationById(client, conversationId, userId);
         if (!conv) {
           // Same response for "missing" and "belongs to another tenant"
           throw new AppError('Conversation not found.', 404);
@@ -189,6 +191,7 @@ class ChatStreamService {
       userMessage,
       trimmedContent,
       conversationContext: chatService._buildConversationContext(historyMessages, trimmedContent),
+      documentIds: documentScope,
       replay: null,
       receivedAt,
       prepareMs: msSince(receivedAt),
@@ -254,6 +257,7 @@ class ChatStreamService {
           organizationId,
           question: prepared.trimmedContent,
           conversationContext: prepared.conversationContext,
+          documentIds: prepared.documentIds,
           stats: timing.retrieval,
         }), signal);
       } catch (err) {

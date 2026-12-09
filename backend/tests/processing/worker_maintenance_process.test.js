@@ -137,7 +137,7 @@ describe('real worker process', () => {
       expect(code).toBe(0);
       expect(childOutput).toContain('Worker stopped cleanly');
     }
-  });
+    }, 240000); // spawns a real worker and waits on RabbitMQ management statistics (~5 s refresh)
 });
 
 describe('R3 — image health checks', () => {

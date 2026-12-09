@@ -4,11 +4,19 @@
  *
  *   node scripts/prod-smoke-test.mjs [baseUrl]      (default http://localhost:8080)
  *
- * Creates fresh, uniquely-named users/organizations (never touches existing data), uploads a
+ * Creates fresh, uniquely-named organizations (never touches existing data), uploads a
  * generated PDF, waits for processing, runs RAG + SSE chat, and checks RBAC / tenant isolation.
+ *
+ * Accounts (Phase 5.2: sign-up completes only through the emailed link, so a production-mode
+ * stack cannot create them unattended): SMOKE_ACCOUNTS_FILE=path/to/accounts.json with
+ *   { "admina": {"email","password"}, "membera": {...}, "viewera": {...}, "adminb": {...} }
+ * — four verified accounts you created once. Without it the script registers new users, which
+ * only works against an API whose email provider is not a real mailer. Members join orgA through
+ * invitations (Phase 5.2), so each run needs no change to the accounts.
  * Requires Node >= 20 (global fetch/FormData/Blob). Exit code 1 if any check fails.
  */
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,10 +64,19 @@ async function makePdf() {
   return Buffer.from(await doc.save());
 }
 
+const ACCOUNTS = process.env.SMOKE_ACCOUNTS_FILE ? JSON.parse(readFileSync(process.env.SMOKE_ACCOUNTS_FILE, 'utf8')) : null;
+
 async function registerAndLogin(label) {
-  const email = `smoke-${label}-${RUN}@example.test`;
-  const password = `Smoke!${RUN}Pw#2026`;
-  const reg = await api('POST', '/api/auth/register', { body: { email, password, fullName: `Smoke ${label}` } });
+  let email = `smoke-${label}-${RUN}@example.test`;
+  let password = `Smoke!${RUN}Pw#2026`;
+  let reg;
+  if (ACCOUNTS) {
+    if (!ACCOUNTS[label]) throw new Error(`SMOKE_ACCOUNTS_FILE has no "${label}" account`);
+    ({ email, password } = ACCOUNTS[label]);
+    reg = { status: 'existing' };
+  } else {
+    reg = await api('POST', '/api/auth/register', { body: { email, password, fullName: `Smoke ${label}` } });
+  }
   const login = await api('POST', '/api/auth/login', { body: { email, password } });
   return { email, reg, login, token: login.json?.data?.accessToken, cookies: login.headers.getSetCookie?.() || [] };
 }
@@ -124,7 +141,9 @@ async function main() {
   const memberA = await registerAndLogin('membera');
   const viewerA = await registerAndLogin('viewera');
   const adminB = await registerAndLogin('adminb');
-  check('Registration', [adminA, memberA, viewerA, adminB].every(u => u.reg.status === 201));
+  const regs = [adminA, memberA, viewerA, adminB].map(u => u.reg.status);
+  check('Accounts available (pre-created, or registration completed)', regs.every(s => s === 'existing' || s === 201),
+    regs.includes(202) ? 'registration now needs the emailed link: set SMOKE_ACCOUNTS_FILE (see header)' : regs.join('/'));
   check('Login returns access token', [adminA, memberA, viewerA, adminB].every(u => u.login.status === 200 && u.token));
   const accessCookie = adminA.cookies.find(c => c.startsWith('accessToken=')) || '';
   check('Auth cookie flags: HttpOnly; Secure; SameSite=Strict',
@@ -142,9 +161,15 @@ async function main() {
   check('Create organizations (creator becomes admin)', orgA && orgB);
   const tenantA = await api('POST', `/api/organizations/${orgA}/select`, { token: adminA.token });
   check('Admin role resolved for creator', tenantA.json?.data?.role === 'admin');
-  const addM = await api('POST', `/api/organizations/${orgA}/members`, { token: adminA.token, org: orgA, body: { email: memberA.email, role: 'member' } });
-  const addV = await api('POST', `/api/organizations/${orgA}/members`, { token: adminA.token, org: orgA, body: { email: viewerA.email, role: 'viewer' } });
-  check('Admin adds Member and Viewer', [200, 201].includes(addM.status) && [200, 201].includes(addV.status), `${addM.status}/${addV.status}`);
+  // Phase 5.2: people join through an invitation; the invitee accepts with the token.
+  const join = async (user, role) => {
+    const inv = await api('POST', `/api/organizations/${orgA}/invitations`, { token: adminA.token, body: { email: user.email, role } });
+    const acc = await api('POST', '/api/invitations/accept', { token: user.token, body: { token: inv.json?.data?.token } });
+    return `${inv.status}/${acc.status}`;
+  };
+  const joinM = await join(memberA, 'member');
+  const joinV = await join(viewerA, 'viewer');
+  check('Member and Viewer join through invitations', joinM === '201/200' && joinV === '201/200', `${joinM} ${joinV}`);
   check('Viewer cannot call admin endpoint (add member)',
     (await api('POST', `/api/organizations/${orgA}/members`, { token: viewerA.token, org: orgA, body: { email: adminB.email, role: 'viewer' } })).status === 403);
   check('Member cannot call admin endpoint (add member)',

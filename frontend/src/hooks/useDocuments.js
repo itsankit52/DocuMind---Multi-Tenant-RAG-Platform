@@ -9,7 +9,7 @@
  * the list and discards any response still in flight for the previous organization.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { documentApi } from '../api/endpoints';
 import { isDocumentPending } from '../utils/format';
 import { hasMorePages, mergeById } from '../utils/pagination';
@@ -18,7 +18,10 @@ export const POLL_INTERVAL_MS = 3000;
 const MAX_POLL_INTERVAL_MS = 15000;
 const MAX_POLL_ERRORS = 5;
 
-export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL_INTERVAL_MS } = {}) {
+export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL_INTERVAL_MS, filters } = {}) {
+  // Phase 5.1: search/filter/sort run on the server; a change reloads from the first page.
+  const filterKey = JSON.stringify(filters || {});
+  const query = useMemo(() => JSON.parse(filterKey), [filterKey]);
   const [documents, setDocuments] = useState([]);
   const [totalCount, setTotalCount] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -45,7 +48,7 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     try {
       const pages = pagesLoaded.current;
       const results = await Promise.all(
-        Array.from({ length: pages }, (_, i) => documentApi.list({ page: i + 1, limit })),
+        Array.from({ length: pages }, (_, i) => documentApi.list({ page: i + 1, limit, ...query })),
       );
       if (!active.current || seq !== requestSeq.current) return null;
       const docs = mergeById([], results.flatMap(r => r?.documents || []));
@@ -69,7 +72,7 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     } finally {
       if (active.current && seq === requestSeq.current && !silent) setLoading(false);
     }
-  }, [limit]);
+  }, [limit, query]);
 
   /** Append the next page. Superseded (reload / org switch) responses are discarded. */
   const loadMore = useCallback(async () => {
@@ -79,7 +82,7 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     const page = pagesLoaded.current + 1;
     setLoadingMore(true);
     try {
-      const result = await documentApi.list({ page, limit });
+      const result = await documentApi.list({ page, limit, ...query });
       if (!active.current || seq !== requestSeq.current) return;
       const next = result?.documents || [];
       pagesLoaded.current = page;
@@ -98,7 +101,7 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
       // This request superseded any in-flight reload, whose own finally will not clear `loading`
       if (active.current && seq === requestSeq.current) setLoading(false);
     }
-  }, [limit]);
+  }, [limit, query]);
 
   // Schedule the next poll only while something is still processing
   useEffect(() => {

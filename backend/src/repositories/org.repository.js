@@ -3,6 +3,11 @@ const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const auditRepo = require('./audit.repository');
 
+// Same answer for "no such account" and "not a member" (no account-existence oracle, M2).
+const notAMemberError = () => new AppError(
+  'That person is not an active member of this organization. Send them an invitation instead.', 404,
+);
+
 class OrgRepository {
   constructor() {
     // Max wait for the per-organization membership lock (setMemberRole). Tests may lower it.
@@ -210,6 +215,41 @@ class OrgRepository {
     return rows[0];
   }
 
+  /**
+   * Phase 5.2: rename an organization (active admins only, re-checked under the organization
+   * lock). The slug never changes. ORG_UPDATE is audited in the same transaction, as
+   * documind_app in the organization's tenant (same pattern as create()).
+   */
+  async updateName({ organizationId, actorId, name }) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await this.lockOrganizationAsAdmin(client, organizationId, actorId);
+      const { rows: [before] } = await client.query('SELECT name FROM organizations WHERE id = $1', [organizationId]);
+      const { rows: [org] } = await client.query(
+        `UPDATE organizations SET name = $2, updated_at = now() WHERE id = $1
+         RETURNING id, name, slug, status, created_at, updated_at`,
+        [organizationId, name]
+      );
+      await client.query('SET LOCAL ROLE documind_app');
+      await client.query('SELECT set_config($1, $2, true)', [env.PG_TENANT_SETTING, organizationId]);
+      await auditRepo.log({
+        organizationId,
+        actorId,
+        action: 'ORG_UPDATE',
+        resourceId: organizationId,
+        metadata: { previousName: before.name, name },
+      }, client);
+      await client.query('COMMIT');
+      return org;
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw this.toLockTimeoutError(error) || error;
+    } finally {
+      client.release();
+    }
+  }
+
   async setMemberRole({ organizationId, actorId, userId, role }) {
     const client = await pool.connect();
     try {
@@ -221,7 +261,10 @@ class OrgRepository {
          WHERE organization_id = $1 AND user_id = $2 AND status = 'active'`,
         [organizationId, userId]
       );
-      if (current && current.role === 'admin' && role !== 'admin') {
+      // Phase 5.2 (M2): only an ACTIVE member's role can be changed here. New and removed people
+      // join through invitations (their consent), never by email alone.
+      if (!current) throw notAMemberError();
+      if (current.role === 'admin' && role !== 'admin') {
         const { rows: [{ n }] } = await client.query(
           `SELECT count(*)::int AS n FROM memberships
            WHERE organization_id = $1 AND role = 'admin' AND status = 'active'`,
@@ -233,17 +276,14 @@ class OrgRepository {
       }
 
       const { rows: [membership] } = await client.query(
-        `INSERT INTO memberships (organization_id, user_id, role)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (organization_id, user_id)
-         DO UPDATE SET role = EXCLUDED.role, status = 'active'
+        `UPDATE memberships SET role = $3
+         WHERE organization_id = $1 AND user_id = $2 AND status = 'active'
          RETURNING *`,
         [organizationId, userId, role.toLowerCase()]
       );
 
       await client.query('COMMIT');
-      // previousRole: the active role before this call (null = newly added or re-added member)
-      return { membership, previousRole: current ? current.role : null };
+      return { membership, previousRole: current.role };
     } catch (error) {
       await client.query('ROLLBACK');
       throw this.toLockTimeoutError(error) || error;
@@ -334,4 +374,5 @@ class OrgRepository {
 
 }
 
+OrgRepository.prototype.notAMemberError = notAMemberError;
 module.exports = new OrgRepository();

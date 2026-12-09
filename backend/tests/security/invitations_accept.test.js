@@ -6,6 +6,7 @@
  */
 
 const supertest = require('supertest');
+const { registerAndVerify } = require('../auth/signup.helpers');
 const app = require('../../src/app');
 const { pool } = require('../../src/db');
 const { getRedisClient } = require('../../src/middleware/rate-limiter');
@@ -217,12 +218,11 @@ describe('Acceptance', () => {
     expect(memberships[0]).toMatchObject({ role, status: 'active' });
   };
 
-  test('a newly registered user (real register + login) accepts an invitation', async () => {
+  test('a newly registered user (real register + email link + login) accepts an invitation', async () => {
     await clearAuthRateLimits();
     const { token } = await invite('fresh@documind.test', 'member');
-    const reg = await supertest(app).post('/api/auth/register')
-      .send({ email: 'Fresh@documind.test', password: 'Password123!', fullName: 'Fresh User' });
-    expect(reg.status).toBe(201);
+    const reg = await registerAndVerify(app, { email: 'Fresh@documind.test', password: 'Password123!', fullName: 'Fresh User' });
+    expect(reg.status).toBe(200);
     const login = await supertest(app).post('/api/auth/login').send({ email: 'fresh@documind.test', password: 'Password123!' });
     expect(login.status).toBe(200);
     const { rows: [user] } = await pool.query("SELECT id FROM users WHERE lower(email) = 'fresh@documind.test'");

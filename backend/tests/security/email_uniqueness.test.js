@@ -17,6 +17,7 @@ const env = require('../../src/config/env');
 const userRepo = require('../../src/repositories/user.repository');
 const { getRedisClient } = require('../../src/middleware/rate-limiter');
 const h = require('../streaming/stream.helpers');
+const { registerAndVerify } = require('../auth/signup.helpers');
 
 const MIGRATION = '011_users_email_case_insensitive_unique.sql';
 const PASSWORD = 'Password123!';
@@ -143,36 +144,47 @@ describe('database enforcement (any client)', () => {
   });
 });
 
+// Phase 5.2: /register answers 202 for every address and creates nothing; the account is created
+// when the emailed link is used (signup.helpers.js). Existing addresses get no pending sign-up.
 describe('API behaviour', () => {
+  const signUp = (email) => registerAndVerify(app, { email, password: PASSWORD, fullName: 'F5 User' });
+  const pendingFor = async (normalized) =>
+    (await pool.query('SELECT 1 FROM email_verifications WHERE email = $1 AND consumed_at IS NULL', [normalized])).rowCount;
+
   test('registration stores the trimmed, lower-cased address', async () => {
-    const res = await register('  New.User@Example.TEST ');
-    expect(res.status).toBe(201);
-    expect(res.body.data.user.email).toBe('new.user@example.test');
-    expect(await usersLike('new.user@example.test')).toHaveLength(1);
+    const res = await signUp('  New.User@Example.TEST ');
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ verified: true, created: true });
+    expect(await usersLike('new.user@example.test')).toEqual([expect.objectContaining({ email: 'new.user@example.test' })]);
   });
 
   test.each(['NEW.USER@example.test', 'new.user@EXAMPLE.TEST', '   new.user@example.test'])(
-    'a case/space variant %p cannot register again (existing 400)', async (variant) => {
-      expect((await register('new.user@example.test')).status).toBe(201);
+    'a case/space variant %p cannot register again (same 202, nothing recorded)', async (variant) => {
+      expect((await signUp('new.user@example.test')).status).toBe(200);
       const res = await register(variant);
-      expect(res.status).toBe(400);
-      expect(res.body).toEqual({ status: 'fail', message: 'Email already registered' });
+      expect(res.status).toBe(202);
+      expect(res.body.data.verificationRequired).toBe(true);
+      expect(await pendingFor('new.user@example.test')).toBe(0);
       expect(await usersLike('new.user@example.test')).toHaveLength(1);
     });
 
-  test('concurrent registrations of two variants: exactly one account', async () => {
-    const results = await Promise.all([register('Conc@Example.test'), register('conc@EXAMPLE.test'), register(' CONC@example.test')]);
-    const statuses = results.map(r => r.status).sort();
-    expect(statuses.filter(s => s === 201)).toHaveLength(1);
-    for (const r of results.filter(x => x.status !== 201)) {
-      expect([400, 409]).toContain(r.status); // app pre-check (400) or the database constraint (409)
-      expect(r.text).not.toMatch(/uidx_|users_email_key|23505|duplicate key/);
-    }
+  test('concurrent sign-ups of two variants: exactly one account', async () => {
+    const regs = await Promise.all([register('Conc@Example.test'), register('conc@EXAMPLE.test'), register(' CONC@example.test')]);
+    expect(regs.map(r => r.status)).toEqual([202, 202, 202]);
+    const { rows } = await pool.query("SELECT token_hash FROM email_verifications WHERE email = 'conc@example.test'");
+    expect(rows).toHaveLength(3);
+    const mailer = require('../../src/email/mailer');
+    const tokens = mailer.outbox.filter(m => m.to === 'conc@example.test')
+      .map(m => /#token=([A-Za-z0-9_-]+)/.exec(m.text)[1]).slice(-3);
+    const results = await Promise.all(tokens.map(token => supertest(app).post('/api/auth/verify-email').send({ token })));
+    // The first link used creates the account and consumes the others
+    expect(results.filter(r => r.status === 200 && r.body.data.created === true)).toHaveLength(1);
+    for (const r of results) expect(r.text).not.toMatch(/uidx_|users_email_key|23505|duplicate key/);
     expect(await usersLike('conc@example.test')).toHaveLength(1);
   });
 
   test('login works with any case/space variation of the registered address', async () => {
-    expect((await register('login.user@example.test')).status).toBe(201);
+    expect((await signUp('login.user@example.test')).status).toBe(200);
     for (const variant of ['LOGIN.USER@EXAMPLE.TEST', ' Login.User@example.test ']) {
       const res = await login(variant);
       expect(res.status).toBe(200);
@@ -185,13 +197,15 @@ describe('API behaviour', () => {
     for (const variant of ['legacy.mixed@example.test', 'LEGACY.MIXED@EXAMPLE.TEST']) {
       expect((await userRepo.findByEmail(variant)).id).toBe(u.id);
     }
-    expect((await register('legacy.mixed@example.test')).status).toBe(400); // no second account
+    expect((await register('legacy.mixed@example.test')).status).toBe(202);
+    expect(await pendingFor('legacy.mixed@example.test')).toBe(0); // no second account can be created
   });
 
-  test('OAuth-only account: a password registration with a variant is rejected; nothing is merged', async () => {
+  test('OAuth-only account: a password registration with a variant creates nothing; nothing is merged', async () => {
     const { rows: [g] } = await pool.query("INSERT INTO users (email, password_hash, full_name) VALUES ('google.user@example.test', NULL, 'G') RETURNING id");
     await pool.query("INSERT INTO oauth_accounts (user_id, provider, provider_user_id) VALUES ($1, 'google', 'google-f5-sub')", [g.id]);
-    expect((await register('Google.User@Example.TEST')).status).toBe(400);
+    expect((await register('Google.User@Example.TEST')).status).toBe(202);
+    expect(await pendingFor('google.user@example.test')).toBe(0);
     await expect(pool.query("INSERT INTO users (email, password_hash) VALUES ('GOOGLE.USER@example.test', NULL)"))
       .rejects.toMatchObject({ code: '23505', constraint: 'uidx_users_email_normalized' });
     const { rows } = await pool.query('SELECT id, password_hash FROM users WHERE lower(btrim(email)) = $1', ['google.user@example.test']);

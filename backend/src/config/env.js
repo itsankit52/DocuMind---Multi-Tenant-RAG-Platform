@@ -51,6 +51,15 @@ const envSchema = zod.object({
   // Optional: when unset or empty, invitation APIs return the token only and no URL. Never
   // derived from request headers (Host-header injection). Rules: ./app-base-url.js
   APP_BASE_URL: zod.string().optional(),
+  // Phase 5.2: transactional email (sign-up verification). Unset = by NODE_ENV: test → memory
+  // (captured for tests), development → log (link written to the log), production → disabled
+  // (password sign-up answers 503; Google sign-in keeps working). Rules: src/email/mailer.js
+  EMAIL_PROVIDER: zod.enum(['brevo', 'log', 'memory', 'disabled']).optional(),
+  BREVO_API_KEY: zod.string().optional(),
+  EMAIL_FROM_ADDRESS: zod.string().email().optional(),
+  EMAIL_FROM_NAME: zod.string().max(100).default('DocuMind'),
+  EMAIL_TIMEOUT_MS: intVar('10000', 1000, 60000),
+  EMAIL_VERIFICATION_TTL_HOURS: intVar('24', 1, 168),
   // Google sign-in (OAuth 2.0 / OpenID Connect, authorization-code flow + PKCE). Optional as a
   // group: all unset → disabled. Rules: ./google-oauth-config.js. Server-side only (never VITE_).
   GOOGLE_CLIENT_ID: zod.string().optional(),
@@ -123,6 +132,8 @@ const envSchema = zod.object({
   MAX_CONVERSATION_CONTEXT_CHARS: zod.string().transform(Number).prefault('4000'),
   CHAT_MAX_QUESTION_LENGTH: zod.string().transform(Number).prefault('1000'),
   CHAT_RATE_LIMIT: zod.string().transform(Number).prefault('20'),
+  // Phase 5.2 (M3): uploads + reprocess requests per user, per organization, per hour.
+  DOCUMENT_INGEST_RATE_LIMIT: intVar('30', 1, 10000),
   CHAT_RATE_WINDOW: zod.string().transform(Number).prefault('60000'),
   // SSE Streaming Configuration
   SSE_HEARTBEAT_INTERVAL_MS: zod.string().transform(Number).prefault('15000'),
@@ -187,6 +198,16 @@ const productionSchema = envSchema.superRefine((data, ctx) => {
   for (const issue of checkGoogleOAuthConfig({ ...data, APP_BASE_URL: appBaseUrl.value }).issues) {
     ctx.addIssue({ code: 'custom', path: [issue.path], message: issue.message });
   }
+  // Email (Phase 5.2): Brevo needs its key, a sender and a link origin; production never logs or
+  // captures verification links.
+  if (data.EMAIL_PROVIDER === 'brevo') {
+    if (!data.BREVO_API_KEY) ctx.addIssue({ code: 'custom', path: ['BREVO_API_KEY'], message: 'BREVO_API_KEY is required when EMAIL_PROVIDER=brevo' });
+    if (!data.EMAIL_FROM_ADDRESS) ctx.addIssue({ code: 'custom', path: ['EMAIL_FROM_ADDRESS'], message: 'EMAIL_FROM_ADDRESS is required when EMAIL_PROVIDER=brevo' });
+    if (!appBaseUrl.value) ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'APP_BASE_URL is required when EMAIL_PROVIDER=brevo (verification links)' });
+  }
+  if (data.NODE_ENV === 'production' && ['log', 'memory'].includes(data.EMAIL_PROVIDER)) {
+    ctx.addIssue({ code: 'custom', path: ['EMAIL_PROVIDER'], message: 'EMAIL_PROVIDER must be brevo or disabled in production' });
+  }
   if (data.NODE_ENV !== 'production') return;
   const origins = data.CORS_ORIGIN.split(',').map(o => o.trim());
   if (origins.some(o => o === '*' || o === '')) {
@@ -232,6 +253,8 @@ if (!parsed.success) {
 parsed.data.APP_BASE_URL = parseAppBaseUrl(parsed.data.APP_BASE_URL, parsed.data.NODE_ENV).value;
 // true only when all Google settings (and APP_BASE_URL) are present and valid
 parsed.data.GOOGLE_OAUTH_ENABLED = checkGoogleOAuthConfig(parsed.data).enabled;
+// Unset EMAIL_PROVIDER → by environment (see the schema comment).
+parsed.data.EMAIL_PROVIDER ||= { test: 'memory', development: 'log', production: 'disabled' }[parsed.data.NODE_ENV];
 
 module.exports = parsed.data;
 

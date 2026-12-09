@@ -4,7 +4,8 @@
  *
  * Uses the existing endpoints:
  *   GET  /api/organizations/:id/members          list active members
- *   POST /api/organizations/:id/members          add a registered user by email, or change a role
+ *   POST /api/organizations/:id/members          change an active member's role (Phase 5.2: new
+ *                                                members join only through invitations)
  *   DELETE /api/organizations/:id/members/:userId remove a member
  * The backend refuses to demote or remove the last admin (409); the UI also prevents it up front.
  */
@@ -17,8 +18,6 @@ import { Icon } from '../components/Icon';
 import { initials } from '../components/Layout';
 import { Link } from 'react-router-dom';
 import { formatDateTime } from '../utils/format';
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function MembersPage() {
   const { activeOrganization, user, refreshUser } = useAuth();
@@ -117,7 +116,7 @@ export function MembersPage() {
           </Link>
         )}
       />
-      <AddMemberForm orgId={orgId} onAdded={async (msg) => { await load(); setNotice(msg); }} />
+      <p className="muted small">New people join through an invitation, which they accept with the invited email address.</p>
 
       {notice && <Alert tone="success" message={notice} onDismiss={() => setNotice(null)} />}
       {error && <Alert error={error} onDismiss={() => setError(null)} />}
@@ -187,47 +186,5 @@ export function MembersPage() {
         </ul>
       </section>
     </div>
-  );
-}
-
-function AddMemberForm({ orgId, onAdded }) {
-  const [email, setEmail] = useState('');
-  const [role, setRole] = useState('member');
-  const [error, setError] = useState(null);
-  const [saving, setSaving] = useState(false);
-
-  const onSubmit = async (e) => {
-    e.preventDefault();
-    if (saving) return;
-    if (!EMAIL_RE.test(email.trim())) return setError({ message: 'Enter a valid email address.' });
-    setSaving(true);
-    setError(null);
-    try {
-      await organizationApi.saveMember(orgId, { email: email.trim(), role });
-      setEmail('');
-      await onAdded(`${email.trim()} was added as ${ROLE_LABELS[role]}.`);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <form className="card add-member" onSubmit={onSubmit} aria-label="Add member" noValidate>
-      <p className="field-label">Add an existing user</p>
-      <p className="muted small">Add someone who already has a DocuMind account. To invite someone new, send an invitation.</p>
-      <div className="upload-row">
-        <label className="visually-hidden" htmlFor="member-email">Email</label>
-        <input id="member-email" className="input" type="email" placeholder="name@company.com"
-          value={email} onChange={e => setEmail(e.target.value)} />
-        <label className="visually-hidden" htmlFor="member-role">Role</label>
-        <select id="member-role" className="input role-select" value={role} onChange={e => setRole(e.target.value)}>
-          {ROLES.map(r => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
-        </select>
-        <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Adding…' : 'Add member'}</button>
-      </div>
-      <Alert error={error} />
-    </form>
   );
 }

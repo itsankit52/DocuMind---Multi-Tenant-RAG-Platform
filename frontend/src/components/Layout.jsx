@@ -14,6 +14,8 @@ const NAV = [
   { section: 'Organization', items: [
     { to: '/settings/members', label: 'Members', icon: 'users', visible: canManageMembers },
     { to: '/settings/invitations', label: 'Invitations', icon: 'mail', visible: canManageMembers },
+    { to: '/settings/usage', label: 'Usage', icon: 'layoutDashboard', visible: canManageMembers },
+    { to: '/settings/audit', label: 'Audit log', icon: 'shieldCheck', visible: canManageMembers },
     { to: '/settings', label: 'Settings', icon: 'settings', end: true },
   ] },
 ];
@@ -25,6 +27,8 @@ const TITLES = [
   [/^\/chat/, ['Chat']],
   [/^\/settings\/members/, ['Members']],
   [/^\/settings\/invitations/, ['Invitations']],
+  [/^\/settings\/audit/, ['Audit log']],
+  [/^\/settings\/usage/, ['Usage']],
   [/^\/settings/, ['Settings']],
 ];
 

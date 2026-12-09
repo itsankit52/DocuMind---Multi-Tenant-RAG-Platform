@@ -22,6 +22,7 @@ let A;
 let B;
 const docIds = new Map(); // file -> document id (tenant A)
 let report;
+let bDocId;
 
 beforeAll(async () => {
   await h.truncateAll();
@@ -33,11 +34,11 @@ beforeAll(async () => {
     docIds.set(d.file, doc.id);
   }
   // Tenant B holds look-alike documents with different answers: they must never surface for A.
-  await h.uploadAndProcess({
+  ({ id: bDocId } = await h.uploadAndProcess({
     token: B.users.admin.token, orgId: B.orgId, processor, filename: 'b-projects.pdf',
     pdf: await createTestPdf(['Project register. The approved budget for the Kestrel project is 77 million dollars in tenant B.',
       'Security policy. The backup retention period is seven days in tenant B.']),
-  });
+  }));
 
   const rows = [];
   for (const item of questions) {
@@ -67,6 +68,23 @@ beforeAll(async () => {
     retrievalMs: { median: +sorted[Math.floor(sorted.length / 2)].toFixed(1), max: +sorted[sorted.length - 1].toFixed(1) },
     misses: rows.filter(r => r.rank === 0 || r.rank > K).map(r => r.q),
   };
+
+  // Phase 5.4: the same questions scoped to the ground-truth document (documentIds)
+  const scoped = [];
+  for (const item of questions) {
+    const target = docIds.get(item.file);
+    const chunks = await retrievalService.retrieveContext({ organizationId: A.orgId, question: item.q, topK: K, documentIds: [target] });
+    const rank = chunks.findIndex(c => c.content.includes(item.expect)) + 1;
+    scoped.push({ rank, outside: chunks.filter(c => c.documentId !== target).length });
+  }
+  report.scoped = {
+    recallAtK: +(scoped.filter(r => r.rank > 0 && r.rank <= K).length / scoped.length).toFixed(3),
+    mrr: +(scoped.reduce((s, r) => s + (r.rank ? 1 / r.rank : 0), 0) / scoped.length).toFixed(3),
+    chunksOutsideScope: scoped.reduce((s, r) => s + r.outside, 0),
+  };
+  // Scoping A's question to B's document must return nothing (RLS + organization filter)
+  report.scoped.foreignScopeHits = (await retrievalService.retrieveContext({
+    organizationId: A.orgId, question: questions[0].q, topK: K, documentIds: [bDocId] })).length;
   // eslint-disable-next-line no-console
   console.log(`EVAL ${JSON.stringify(report)}`);
 }, 240000);
@@ -89,4 +107,26 @@ test('every found answer is attributed to the right document', () => {
 
 test(`ground-truth chunk is within the top ${K} for at least 90 % of questions (regression floor)`, () => {
   expect(report.recallAtK).toBeGreaterThanOrEqual(0.9);
+});
+
+describe('Phase 5.4: questions scoped to selected documents', () => {
+  test('only chunks of the selected documents are returned', () => {
+    expect(report.scoped.chunksOutsideScope).toBe(0);
+  });
+
+  test('scoping never lowers recall or MRR compared with the whole organization', () => {
+    expect(report.scoped.recallAtK).toBeGreaterThanOrEqual(report.recallAtK);
+    expect(report.scoped.mrr).toBeGreaterThanOrEqual(report.mrr);
+  });
+
+  test('another organization\'s document id matches nothing', () => {
+    expect(report.scoped.foreignScopeHits).toBe(0);
+  });
+
+  test('invalid scopes are rejected before any search', async () => {
+    for (const bad of ['x', [1], ['not-a-uuid'], Array.from({ length: 21 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)]) {
+      await expect(retrievalService.retrieveContext({ organizationId: A.orgId, question: 'budget', documentIds: bad }))
+        .rejects.toMatchObject({ statusCode: 400 });
+    }
+  });
 });

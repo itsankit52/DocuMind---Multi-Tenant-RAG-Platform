@@ -6,13 +6,54 @@
  * links the identity if its verified email equals the account email.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { authApi } from '../api/endpoints';
 import { useAuth } from '../context/AuthContext';
 import { Alert } from '../components/Feedback';
 import { GoogleLogo } from '../components/GoogleSignIn';
 import { AuthCard } from './AuthPages';
+import { formatDateTime } from '../utils/format';
+
+// Phase 5.6: the user's own recent authentication events (never shown to organization admins).
+const EVENT_LABELS = {
+  LOGIN_SUCCEEDED: 'Signed in',
+  LOGIN_FAILED: 'Failed sign-in (wrong password)',
+  LOGOUT: 'Signed out',
+  ACCOUNT_CREATED: 'Account created',
+  GOOGLE_SIGN_IN: 'Signed in with Google',
+  GOOGLE_LINKED: 'Google account linked',
+  REFRESH_TOKEN_REUSE: 'Sessions ended after a reused sign-in token',
+};
+
+function RecentActivity() {
+  const [events, setEvents] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => authApi.securityEvents())
+      .then(r => live && setEvents(r?.events || []), err => live && setError(err));
+    return () => { live = false; };
+  }, []);
+  return (
+    <section aria-labelledby="activity-heading" className="join-option">
+      <h3 id="activity-heading" className="join-title">Recent sign-in activity</h3>
+      <Alert error={error} />
+      {events && events.length === 0 && <p className="muted small">No activity recorded yet.</p>}
+      {events && events.length > 0 && (
+        <ul className="simple-list" aria-label="Recent sign-in activity">
+          {events.map(e => (
+            <li key={e.id}>
+              <span>{EVENT_LABELS[e.event] || e.event}</span>
+              <span className="muted small">{formatDateTime(e.createdAt)}{e.ip ? ` · ${e.ip}` : ''}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="muted small">If you don't recognise an entry, change your password and sign out everywhere.</p>
+    </section>
+  );
+}
 
 export function AccountPage() {
   const { user, organizations, googleSignInEnabled } = useAuth();
@@ -69,6 +110,8 @@ export function AccountPage() {
       {!methods.google && !googleSignInEnabled && (
         <p className="muted small join-option">Google sign-in isn’t set up on this server.</p>
       )}
+
+      <RecentActivity />
 
       <p className="auth-switch"><Link to={organizations.length ? '/' : '/onboarding'}>Back to DocuMind</Link></p>
     </AuthCard>

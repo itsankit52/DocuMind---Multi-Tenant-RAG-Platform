@@ -99,19 +99,6 @@ describe("Authentication", () => {
     expect(screen.queryByText(/could not be kept/)).not.toBeInTheDocument();
   });
 
-  it("registration accepted but no session kept explains the blocked cookie", async () => {
-    authApi.me.mockRejectedValue(unauthorized());
-    authApi.register.mockResolvedValue({ user: USER });
-    authApi.login.mockResolvedValue({ user: USER });
-    renderApp("/register");
-    const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Password"), "Password123!");
-    await user.type(screen.getByLabelText("Confirm password"), "Password123!");
-    await user.click(screen.getByRole("button", { name: /create account/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("the session could not be kept");
-  });
-
   it("login failure shows a safe message and stays on the login page", async () => {
     authApi.me.mockRejectedValue(unauthorized());
     authApi.login.mockRejectedValue(
@@ -144,25 +131,27 @@ describe("Authentication", () => {
     pending.reject(unauthorized());
   });
 
-  it("register creates the account, signs in and sends a user without an organization to onboarding", async () => {
-    authApi.me.mockRejectedValueOnce(unauthorized());
-    authApi.register.mockResolvedValue({ user: USER });
-    authApi.login.mockResolvedValue({ user: USER });
-    authApi.me.mockResolvedValue({ user: USER, organizations: [] });
+  it("register asks the user to confirm their email and does not sign in (Phase 5.2)", async () => {
+    authApi.me.mockRejectedValue(unauthorized());
+    authApi.register.mockResolvedValue({ verificationRequired: true });
     renderApp("/register");
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText("Email"), "alice@example.com");
     await user.type(screen.getByLabelText("Password"), "Password123!");
     await user.type(screen.getByLabelText("Confirm password"), "Password123!");
     await user.click(screen.getByRole("button", { name: "Create account" }));
-    expect(
-      await screen.findByRole("heading", { name: "Create your organization" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
+    expect(screen.getByText("alice@example.com")).toBeInTheDocument();
     expect(authApi.register).toHaveBeenCalledWith({
       email: "alice@example.com",
       password: "Password123!",
       fullName: undefined,
     });
+    expect(authApi.login).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Send the email again" }));
+    await waitFor(() => expect(authApi.register).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
   });
 
   it("register validates input before calling the API", async () => {

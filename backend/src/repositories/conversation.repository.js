@@ -6,6 +6,12 @@
  * the authenticated tenant context.
  */
 
+// Phase 5.2 (M1): conversations are private to their creator. Every lookup is keyed by the
+// caller's user id as well as the tenant (RLS); someone else's conversation reads as "not found".
+function requireUser(userId) {
+  if (!userId) throw new Error('conversation.repository: userId is required (conversations are private)');
+}
+
 /**
  * Create a new conversation.
  */
@@ -25,11 +31,12 @@ async function createConversation(client, { organizationId, userId, title }) {
  * Find a single non-deleted conversation by ID.
  * RLS ensures only the authenticated tenant's rows are visible.
  */
-async function findConversationById(client, conversationId) {
+async function findConversationById(client, conversationId, userId) {
+  requireUser(userId);
   const { rows } = await client.query(
     `SELECT * FROM conversations
-     WHERE id = $1 AND deleted_at IS NULL`,
-    [conversationId],
+     WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL`,
+    [conversationId, userId],
   );
   return rows[0] || null;
 }
@@ -39,7 +46,8 @@ async function findConversationById(client, conversationId) {
  * Ordered by updated_at DESC (most recently active first).
  * Supports cursor-based pagination via page/limit.
  */
-async function listConversations(client, { page = 1, limit = 20 } = {}) {
+async function listConversations(client, { userId, page = 1, limit = 20 } = {}) {
+  requireUser(userId);
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const offset = (safePage - 1) * safeLimit;
@@ -47,10 +55,10 @@ async function listConversations(client, { page = 1, limit = 20 } = {}) {
   const { rows } = await client.query(
     `SELECT *, count(*) OVER() AS total_count
      FROM conversations
-     WHERE deleted_at IS NULL
+     WHERE user_id = $3 AND deleted_at IS NULL
      ORDER BY updated_at DESC
      LIMIT $1 OFFSET $2`,
-    [safeLimit, offset],
+    [safeLimit, offset, userId],
   );
 
   const totalCount = rows.length > 0 ? parseInt(rows[0].total_count, 10) : 0;
@@ -71,16 +79,17 @@ async function listConversations(client, { page = 1, limit = 20 } = {}) {
  * Update a conversation's mutable fields (title only for now).
  * Returns null if the conversation does not exist or is deleted.
  */
-async function updateConversation(client, conversationId, { title }) {
+async function updateConversation(client, conversationId, userId, { title }) {
+  requireUser(userId);
   const safeTitle = (title || '').toString().trim().slice(0, 255);
   if (!safeTitle) return null;
 
   const { rows } = await client.query(
     `UPDATE conversations
      SET title = $2, updated_at = now()
-     WHERE id = $1 AND deleted_at IS NULL
+     WHERE id = $1 AND user_id = $3 AND deleted_at IS NULL
      RETURNING *`,
-    [conversationId, safeTitle],
+    [conversationId, safeTitle, userId],
   );
   return rows[0] || null;
 }
@@ -102,13 +111,14 @@ async function touchConversation(client, conversationId) {
  * Cascades are handled at DB level (messages/citations cascade-delete on hard delete,
  * but soft delete leaves messages intact and just hides the conversation).
  */
-async function softDeleteConversation(client, conversationId) {
+async function softDeleteConversation(client, conversationId, userId) {
+  requireUser(userId);
   const { rows } = await client.query(
     `UPDATE conversations
      SET deleted_at = now(), updated_at = now()
-     WHERE id = $1 AND deleted_at IS NULL
+     WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
      RETURNING *`,
-    [conversationId],
+    [conversationId, userId],
   );
   return rows[0] || null;
 }

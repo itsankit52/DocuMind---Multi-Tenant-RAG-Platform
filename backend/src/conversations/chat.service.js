@@ -25,6 +25,7 @@ const messageRepo = require('../repositories/message.repository');
 const citationRepo = require('../repositories/citation.repository');
 const auditRepo = require('../repositories/audit.repository');
 const ragService = require('../rag/rag.service');
+const retrievalService = require('../rag/retrieval.service');
 const AppError = require('../utils/AppError');
 
 // ─── Configuration ────────────────────────────────────────────────────────────
@@ -57,7 +58,7 @@ class ChatService {
    * @param {string|null} params.idempotencyKey  - Optional dedup key from client
    * @returns {Promise<object>} { conversation, userMessage, assistantMessage, citations }
    */
-  async sendMessage({ organizationId, userId, conversationId, content, idempotencyKey }) {
+  async sendMessage({ organizationId, userId, conversationId, content, idempotencyKey, documentIds }) {
     // ── 1. Validate inputs ────────────────────────────────────────────────
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
@@ -73,6 +74,8 @@ class ChatService {
     }
 
     const trimmedContent = content.trim();
+    // Phase 5.4: validated before anything is stored, so a bad scope never leaves a message behind
+    const documentScope = retrievalService.validateDocumentScope(documentIds);
 
     if (trimmedContent.length > CHAT_MAX_QUESTION_LENGTH) {
       throw new AppError(
@@ -86,7 +89,7 @@ class ChatService {
     const { conversation, existingUserMsg } = await withTenantTransaction(
       organizationId,
       async (client) => {
-        const conv = await convRepo.findConversationById(client, conversationId);
+        const conv = await convRepo.findConversationById(client, conversationId, userId);
         if (!conv) {
           throw new AppError('Conversation not found.', 404);
         }
@@ -182,6 +185,7 @@ class ChatService {
         userId,
         question: trimmedContent,
         conversationContext: conversationContextText,
+        documentIds: documentScope,
       });
     } catch (ragErr) {
       // RAG/LLM failure: do NOT persist a fake successful assistant message.

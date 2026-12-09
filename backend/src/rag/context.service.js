@@ -11,6 +11,8 @@ const env = require('../config/env');
 const MARKER_RE = /\[\s*(END OF SOURCE|DOCUMENT SOURCE)[^\]]*\]/gi;
 const neutralize = (text) => String(text || '').replace(MARKER_RE, '[marker removed]');
 const singleLine = (text) => neutralize(text).replace(/[\r\n]+/g, ' ').slice(0, 255);
+// Phase 5.4: identical passages (the same file uploaded twice, repeated boilerplate) are sent once.
+const dedupeKey = (text) => String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
 
 class ContextService {
   /**
@@ -28,10 +30,14 @@ class ContextService {
     const formattedSources = [];
     const contextSections = [];
     let currentTotalChars = 0;
+    const seen = new Set();
 
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
-      const sourceNum = i + 1;
+      const key = dedupeKey(chunk.content);
+      if (key && seen.has(key)) continue; // chunks arrive best-first: the best-scoring copy is kept
+      if (key) seen.add(key);
+      const sourceNum = contextSections.length + 1;
       const pageInfo = chunk.pageStart
         ? (chunk.pageEnd && chunk.pageEnd !== chunk.pageStart ? `${chunk.pageStart}-${chunk.pageEnd}` : `${chunk.pageStart}`)
         : 'N/A';

@@ -40,6 +40,7 @@ const logger = require('../observability/logger');
 const chatRateLimiter = rateLimiter({
   windowMs: parseInt(env.CHAT_RATE_WINDOW || '60000', 10),
   max: parseInt(env.CHAT_RATE_LIMIT || '20', 10),
+  memoryFallback: true, // Phase 5.2 (M3): keep a limit on paid AI work while Redis is unreachable
   keyGenerator: (req) =>
     `ratelimit:chat:${req.tenantId || req.ip}:${req.user ? req.user.id : req.ip}`,
 });
@@ -92,6 +93,7 @@ router.get(
 
       const result = await conversationService.listConversations({
         organizationId: orgId,
+        userId: req.user.id,
         page,
         limit,
       });
@@ -120,6 +122,7 @@ router.get(
 
       const result = await conversationService.getConversationWithMessages({
         organizationId: orgId,
+        userId: req.user.id,
         conversationId,
       });
 
@@ -208,6 +211,7 @@ router.get(
 
       const messages = await conversationService.getMessages({
         organizationId: orgId,
+        userId: req.user.id,
         conversationId,
       });
 
@@ -253,6 +257,7 @@ router.post(
         conversationId,
         content: content.trim(),
         idempotencyKey,
+        documentIds: req.body.documentIds, // Phase 5.4: optional scope
       });
 
       // 200 for idempotent replays, 201 for new messages
@@ -301,6 +306,7 @@ router.post(
         conversationId: req.params.conversationId,
         content: req.body && req.body.content,
         idempotencyKey: req.headers['idempotency-key'] || null,
+        documentIds: req.body && req.body.documentIds, // Phase 5.4: optional scope
       });
     } catch (err) {
       return next(err);

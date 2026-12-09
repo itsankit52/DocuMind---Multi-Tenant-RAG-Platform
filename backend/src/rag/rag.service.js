@@ -35,6 +35,7 @@ class RagService {
     topK,
     scoreThreshold,
     conversationContext,
+    documentIds,
     stats,
   }) {
     if (!organizationId) {
@@ -53,6 +54,7 @@ class RagService {
       question: trimmedQuestion,
       topK: effectiveTopK,
       scoreThreshold,
+      documentIds,
       stats,
     });
 
@@ -102,6 +104,7 @@ ${contextText}`
     topK,
     scoreThreshold,
     conversationContext,
+    documentIds,
   }) {
     const {
       trimmedQuestion,
@@ -115,6 +118,7 @@ ${contextText}`
       topK,
       scoreThreshold,
       conversationContext,
+      documentIds,
     });
 
     // Handle case where no relevant documents/chunks exist

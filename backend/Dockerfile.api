@@ -17,6 +17,15 @@ RUN npm ci --omit=dev --omit=optional --no-audit --no-fund && npm cache clean --
 # Runtime base
 FROM node:${NODE_VERSION} AS runtime
 RUN apk add --no-cache tini
+# Phase 5.9: traceability. Build with
+#   --build-arg GIT_COMMIT=$(git rev-parse HEAD) --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# The commit is also exposed at GET /health/version (Render sets RENDER_GIT_COMMIT itself).
+ARG GIT_COMMIT=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="documind-backend" \
+      org.opencontainers.image.revision="${GIT_COMMIT}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+ENV APP_GIT_COMMIT=${GIT_COMMIT}
 ENV NODE_ENV=production \
     NPM_CONFIG_UPDATE_NOTIFIER=false
 WORKDIR /app

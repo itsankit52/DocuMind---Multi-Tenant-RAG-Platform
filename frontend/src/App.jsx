@@ -9,10 +9,13 @@ import { EmptyState, FullPageLoader, LazyLoadBoundary, Spinner } from './compone
 // Loaded on demand: only invitees open /invite, and only admins reach /settings/members
 // (RequireRole renders before the chunk is requested, so other roles never download it).
 const InvitePage = lazy(() => import('./pages/InvitePage').then(m => ({ default: m.InvitePage })));
+const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage').then(m => ({ default: m.VerifyEmailPage })));
 const GoogleCompletePage = lazy(() => import('./pages/GoogleCompletePage').then(m => ({ default: m.GoogleCompletePage })));
 const AccountPage = lazy(() => import('./pages/AccountPage').then(m => ({ default: m.AccountPage })));
 const LandingPage = lazy(() => import('./pages/LandingPage').then(m => ({ default: m.LandingPage })));
 const MembersPage = lazy(() => import('./pages/MembersPage').then(m => ({ default: m.MembersPage })));
+const UsagePage = lazy(() => import('./pages/UsagePage').then(m => ({ default: m.UsagePage })));
+const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then(m => ({ default: m.AuditLogPage })));
 const InvitationsPage = lazy(() => import('./pages/InvitationsPage').then(m => ({ default: m.InvitationsPage })));
 const DocumentDetailsPage = lazy(() => import('./pages/DocumentDetailsPage').then(m => ({ default: m.DocumentDetailsPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
@@ -35,6 +38,8 @@ export function AppRoutes() {
       </Route>
       {/* Public: works signed in or out, with or without an organization */}
       <Route path="/invite" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader label="Loading invitation…" />}><InvitePage /></Suspense></LazyLoadBoundary>} />
+      {/* Sign-up confirmation link (Phase 5.2): public, signed in or out */}
+      <Route path="/verify-email" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader label="Confirming your email…" />}><VerifyEmailPage /></Suspense></LazyLoadBoundary>} />
       {/* Google callback landing page: public (it loads the session the backend just set) */}
       <Route path="/auth/google/complete" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader label="Completing Google sign-in…" />}><GoogleCompletePage /></Suspense></LazyLoadBoundary>} />
       <Route element={<ProtectedRoute requireOrganization={false} />}>
@@ -53,6 +58,8 @@ export function AppRoutes() {
           <Route element={<RequireRole roles={['admin']} />}>
             <Route path="/settings/members" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading members…" />}><MembersPage /></Suspense></LazyLoadBoundary>} />
             <Route path="/settings/invitations" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading invitations…" />}><InvitationsPage /></Suspense></LazyLoadBoundary>} />
+            <Route path="/settings/usage" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading usage…" />}><UsagePage /></Suspense></LazyLoadBoundary>} />
+            <Route path="/settings/audit" element={<LazyLoadBoundary><Suspense fallback={<Spinner label="Loading audit log…" />}><AuditLogPage /></Suspense></LazyLoadBoundary>} />
           </Route>
           <Route path="*" element={<NotFound />} />
         </Route>

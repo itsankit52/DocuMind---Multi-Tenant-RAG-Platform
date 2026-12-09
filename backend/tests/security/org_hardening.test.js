@@ -165,8 +165,8 @@ describe('2. Last-admin protection under concurrency', () => {
       await lock.release();
     }
     const statuses = [(await a).status, (await b).status].sort();
-    // Never 409 and never two 201s: the loser was demoted by the winner while it waited
-    expect(statuses).toEqual([201, 403]);
+    // Never 409 and never two 200s: the loser was demoted by the winner while it waited
+    expect(statuses).toEqual([200, 403]);
     expect(await activeAdminCount(org.orgId)).toBe(1);
   });
 
@@ -180,7 +180,7 @@ describe('2. Last-admin protection under concurrency', () => {
     } finally {
       await lock.release();
     }
-    expect([(await a).status, (await b).status].sort()).toEqual([201, 409]);
+    expect([(await a).status, (await b).status].sort()).toEqual([200, 409]);
     expect(await activeAdminCount(org.orgId)).toBe(1);
   });
 
@@ -265,7 +265,7 @@ describe('2. Last-admin protection under concurrency', () => {
     });
 
     const res = await api(org.users.admin.token).post(`/api/organizations/${org.orgId}/members`).send({ email: emails.member, role: 'admin' });
-    expect(res.status).toBe(201);
+    expect(res.status).toBe(200);
     const begin = seen.indexOf('BEGIN ISOLATION LEVEL READ COMMITTED');
     expect(begin).toBeGreaterThanOrEqual(0);
     expect(seen[begin + 1]).toContain("set_config('lock_timeout'");
@@ -277,7 +277,7 @@ describe('2. Last-admin protection under concurrency', () => {
   test('a demoted admin can no longer change roles (pre-check in requireOrgAdmin)', async () => {
     const demote = await api(org.users.admin.token)
       .post(`/api/organizations/${org.orgId}/members`).send({ email: emails.member, role: 'member' });
-    expect(demote.status).toBe(201);
+    expect(demote.status).toBe(200);
 
     const attempt = await api(org.users.member.token)
       .post(`/api/organizations/${org.orgId}/members`).send({ email: emails.admin, role: 'member' });
@@ -294,7 +294,7 @@ describe('2. Last-admin protection under concurrency', () => {
 
     const promote = await api(org.users.admin.token)
       .post(`/api/organizations/${org.orgId}/members`).send({ email: emails.member, role: 'admin' });
-    expect(promote.status).toBe(201);
+    expect(promote.status).toBe(200);
     expect(await activeAdminCount(org.orgId)).toBe(2);
   });
 

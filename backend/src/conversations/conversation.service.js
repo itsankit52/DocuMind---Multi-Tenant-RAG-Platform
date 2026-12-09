@@ -52,16 +52,16 @@ class ConversationService {
   // ─────────────────────────────────────────────────────────────────────────
 
   /**
-   * List all non-deleted conversations for the current tenant.
-   * Never leaks another tenant's conversations — RLS enforces this at DB level.
+   * List the caller's own non-deleted conversations in the current tenant (Phase 5.2, M1:
+   * conversations are private). RLS isolates tenants; the repository filters by user.
    */
-  async listConversations({ organizationId, page, limit }) {
+  async listConversations({ organizationId, userId, page, limit }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
 
     return withTenantTransaction(organizationId, async (client) => {
-      return convRepo.listConversations(client, { page, limit });
+      return convRepo.listConversations(client, { userId, page, limit });
     });
   }
 
@@ -69,7 +69,7 @@ class ConversationService {
    * Retrieve a single conversation by ID within the authenticated tenant.
    * Returns 404 if not found; never reveals whether a foreign tenant's resource exists.
    */
-  async getConversation({ organizationId, conversationId }) {
+  async getConversation({ organizationId, userId, conversationId }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
@@ -78,7 +78,7 @@ class ConversationService {
     }
 
     const conversation = await withTenantTransaction(organizationId, async (client) => {
-      return convRepo.findConversationById(client, conversationId);
+      return convRepo.findConversationById(client, conversationId, userId);
     });
 
     if (!conversation) {
@@ -93,13 +93,13 @@ class ConversationService {
   /**
    * Retrieve a conversation and its full message history.
    */
-  async getConversationWithMessages({ organizationId, conversationId }) {
+  async getConversationWithMessages({ organizationId, userId, conversationId }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
 
     const result = await withTenantTransaction(organizationId, async (client) => {
-      const conversation = await convRepo.findConversationById(client, conversationId);
+      const conversation = await convRepo.findConversationById(client, conversationId, userId);
       if (!conversation) return null;
 
       const messages = await messageRepo.getConversationMessages(client, conversationId);
@@ -136,14 +136,14 @@ class ConversationService {
    * Retrieve message history for a conversation (used by chat service for context window).
    * Applies the MAX_CONVERSATION_MESSAGES limit.
    */
-  async getMessageHistory({ organizationId, conversationId, limit }) {
+  async getMessageHistory({ organizationId, userId, conversationId, limit }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
 
     return withTenantTransaction(organizationId, async (client) => {
       // Verify the conversation belongs to this tenant
-      const conversation = await convRepo.findConversationById(client, conversationId);
+      const conversation = await convRepo.findConversationById(client, conversationId, userId);
       if (!conversation) {
         throw new AppError('Conversation not found.', 404);
       }
@@ -171,10 +171,8 @@ class ConversationService {
       throw new AppError('A non-empty title is required.', 400);
     }
 
-    const updated = await withTenantTransaction(organizationId, async (client) => {
-      await this._assertCanModify(client, conversationId, { userId, role });
-      return convRepo.updateConversation(client, conversationId, { title: title.trim() });
-    });
+    const updated = await withTenantTransaction(organizationId, async (client) =>
+      convRepo.updateConversation(client, conversationId, userId, { title: title.trim() }));
 
     if (!updated) {
       throw new AppError('Conversation not found.', 404);
@@ -187,18 +185,6 @@ class ConversationService {
   // Delete
   // ─────────────────────────────────────────────────────────────────────────
 
-  /**
-   * Conversations are shared read/chat spaces inside an organization, but only their creator
-   * or an organization admin may rename or delete them. Unknown/foreign ids fall through to
-   * the caller's 404 so existence is never revealed.
-   */
-  async _assertCanModify(client, conversationId, { userId, role }) {
-    const conv = await convRepo.findConversationById(client, conversationId);
-    if (!conv) return;
-    if (role !== 'admin' && conv.user_id !== userId) {
-      throw new AppError('Only the conversation owner or an admin can modify this conversation.', 403);
-    }
-  }
 
   /**
    * Soft-delete a conversation (sets deleted_at).
@@ -213,10 +199,8 @@ class ConversationService {
       throw new AppError('Conversation ID is required.', 400);
     }
 
-    const deleted = await withTenantTransaction(organizationId, async (client) => {
-      await this._assertCanModify(client, conversationId, { userId, role });
-      return convRepo.softDeleteConversation(client, conversationId);
-    });
+    const deleted = await withTenantTransaction(organizationId, async (client) =>
+      convRepo.softDeleteConversation(client, conversationId, userId));
 
     if (!deleted) {
       throw new AppError('Conversation not found.', 404);
@@ -240,13 +224,13 @@ class ConversationService {
   /**
    * Get messages for a conversation, validating tenant ownership first.
    */
-  async getMessages({ organizationId, conversationId }) {
+  async getMessages({ organizationId, userId, conversationId }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
 
     return withTenantTransaction(organizationId, async (client) => {
-      const conversation = await convRepo.findConversationById(client, conversationId);
+      const conversation = await convRepo.findConversationById(client, conversationId, userId);
       if (!conversation) {
         throw new AppError('Conversation not found.', 404);
       }

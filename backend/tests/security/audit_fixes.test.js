@@ -20,6 +20,7 @@ const rabbitmqService = require('../../src/queue/rabbitmq.service');
 const { relayPendingOutbox } = require('../../src/queue/outbox.relay');
 const { DEFAULT_CHECKS } = require('../../src/observability/health');
 const h = require('../streaming/stream.helpers');
+const { registerAndVerify } = require('../auth/signup.helpers');
 
 const request = supertest(app);
 const q = { query: (text, values) => pool.query(text, values) };
@@ -66,15 +67,18 @@ describe('Validation and error handling', () => {
     expect(res.body.message).toContain('at most 128');
   });
 
-  test('email is matched case-insensitively and duplicates by case are refused', async () => {
-    const reg = await request.post('/api/auth/register')
-      .send({ email: 'Mixed.Case@DocuMind.test', password: 'Password123!' });
-    expect(reg.status).toBe(201);
-    expect(reg.body.data.user.email).toBe('mixed.case@documind.test');
+  test('email is matched case-insensitively and duplicates by case create no second account', async () => {
+    const reg = await registerAndVerify(app, { email: 'Mixed.Case@DocuMind.test', password: 'Password123!' });
+    expect(reg.status).toBe(200);
+    const { rows } = await pool.query("SELECT email FROM users WHERE lower(email) = 'mixed.case@documind.test'");
+    expect(rows.map(r => r.email)).toEqual(['mixed.case@documind.test']);
 
+    // Phase 5.2 (L1): same 202 as a new address; no pending sign-up is recorded
     const dup = await request.post('/api/auth/register')
       .send({ email: 'mixed.case@documind.test', password: 'Password123!' });
-    expect(dup.status).toBe(400);
+    expect(dup.status).toBe(202);
+    const pending = await pool.query("SELECT 1 FROM email_verifications WHERE email = 'mixed.case@documind.test' AND consumed_at IS NULL");
+    expect(pending.rowCount).toBe(0);
 
     const login = await request.post('/api/auth/login')
       .send({ email: 'MIXED.CASE@documind.test', password: 'Password123!' });
@@ -114,27 +118,31 @@ describe('Conversation modification rights', () => {
     adminConvId = res.body.data.conversation.id;
   });
 
+  // Phase 5.2 (M1): conversations are private, so someone else's reads as "not found" (404)
   test('a member cannot rename or delete a conversation they do not own', async () => {
     const rename = await supertest(app).patch(`/api/conversations/${adminConvId}`)
       .set('Authorization', `Bearer ${org.users.member.token}`).set('X-Organization-Id', org.orgId)
       .send({ title: 'hijacked' });
-    expect(rename.status).toBe(403);
+    expect(rename.status).toBe(404);
 
     const del = await supertest(app).delete(`/api/conversations/${adminConvId}`)
       .set('Authorization', `Bearer ${org.users.member.token}`).set('X-Organization-Id', org.orgId);
-    expect(del.status).toBe(403);
+    expect(del.status).toBe(404);
 
     const { rows } = await pool.query('SELECT title, deleted_at FROM conversations WHERE id = $1', [adminConvId]);
     expect(rows[0].title).toBe('Admin conversation');
     expect(rows[0].deleted_at).toBeNull();
   });
 
-  test('an admin can delete a member-owned conversation', async () => {
+  test('an admin cannot delete (or see) a member-owned conversation; the owner can', async () => {
     const created = await as('member').post('/api/conversations').send({ title: 'Member conversation' });
     const id = created.body.data.conversation.id;
     const del = await supertest(app).delete(`/api/conversations/${id}`)
       .set('Authorization', `Bearer ${org.users.admin.token}`).set('X-Organization-Id', org.orgId);
-    expect(del.status).toBe(200);
+    expect(del.status).toBe(404);
+    const own = await supertest(app).delete(`/api/conversations/${id}`)
+      .set('Authorization', `Bearer ${org.users.member.token}`).set('X-Organization-Id', org.orgId);
+    expect(own.status).toBe(200);
   });
 
   test('unknown conversation id is still a 404 for a member', async () => {

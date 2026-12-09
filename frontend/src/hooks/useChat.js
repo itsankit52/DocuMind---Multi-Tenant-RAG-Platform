@@ -72,7 +72,7 @@ export function useChat(conversationId, { onActivity } = {}) {
     };
   }, [conversationId]);
 
-  const send = useCallback(async (rawContent) => {
+  const send = useCallback(async (rawContent, { documentIds } = {}) => {
     const content = (rawContent || '').trim();
     if (!content || !conversationId || streamingRef.current) return false;
 
@@ -86,7 +86,7 @@ export function useChat(conversationId, { onActivity } = {}) {
     let started = false;
     setMessages(prev => [
       ...prev,
-      { id: userId, role: 'user', content, createdAt: new Date().toISOString(), citations: [], status: 'pending' },
+      { id: userId, role: 'user', content, documentIds, createdAt: new Date().toISOString(), citations: [], status: 'pending' },
       { id: assistantId, role: 'assistant', content: '', createdAt: null, citations: [], status: 'streaming' },
     ]);
 
@@ -98,6 +98,7 @@ export function useChat(conversationId, { onActivity } = {}) {
       await streamChatMessage({
         conversationId,
         content,
+        documentIds,
         signal: controller.signal,
         idempotencyKey: newKey(),
         onEvent: ({ event, data }) => {
@@ -160,7 +161,7 @@ export function useChat(conversationId, { onActivity } = {}) {
     if (!userMsg) return;
     const drop = new Set([messageId, userMsg.id]);
     setMessages(prev => prev.filter(m => !drop.has(m.id)));
-    send(userMsg.content);
+    send(userMsg.content, { documentIds: userMsg.documentIds });
   }, [send]);
 
   return { conversation, messages, loading, loadError, streaming, send, stop, retry };

@@ -4,6 +4,8 @@ const { pool } = require('../db');
 const orgRepo = require('../repositories/org.repository');
 const userRepo = require('../repositories/user.repository');
 const auditRepo = require('../repositories/audit.repository');
+const auditReader = require('../audit/audit-log.reader');
+const orgAnalytics = require('../analytics/org-analytics');
 const invitationService = require('../invitations/invitation.service');
 const { checkRole } = require('../middleware/rbac');
 const rateLimiter = require('../middleware/rate-limiter');
@@ -159,6 +161,75 @@ async function requireOrgAdmin(req, res, next) {
   next();
 }
 
+const updateOrgSchema = zod.object({
+  name: zod.string().trim().min(2, 'Organization name must be at least 2 characters')
+    .max(200, 'Organization name must be at most 200 characters'),
+}).strict();
+
+// Rename the organization (Admin only). Phase 5.2. The slug is permanent.
+router.patch('/:organizationId', orgWriteRateLimiter, requireOrgAdmin, async (req, res, next) => {
+  try {
+    const parseResult = updateOrgSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      return next(AppError.fromZod(parseResult.error));
+    }
+    const organization = await orgRepo.updateName({
+      organizationId: req.params.organizationId,
+      actorId: req.user.id,
+      name: parseResult.data.name,
+    });
+    res.status(200).json({ status: 'success', data: { organization } });
+  } catch (err) {
+    next(AppError.from(err));
+  }
+});
+
+const auditQuerySchema = zod.object({
+  action: zod.string().regex(/^[A-Z_]{3,100}$/, 'Invalid action filter.').optional(),
+  actorId: zod.string().regex(UUID_RE, 'Invalid actor filter.').optional(),
+  from: zod.iso.datetime({ offset: true, message: 'from must be an ISO date-time.' }).optional(),
+  to: zod.iso.datetime({ offset: true, message: 'to must be an ISO date-time.' }).optional(),
+  cursor: zod.string().max(200).optional(),
+  limit: zod.coerce.number().int().min(1).max(100).optional(),
+}).strict();
+
+// Phase 5.6: the organization's audit log (Admin only). Read under the tenant's RLS; metadata
+// sanitized; newest first with a keyset cursor. The first page also lists the recorded actions.
+router.get('/:organizationId/audit-logs', requireOrgAdmin, async (req, res, next) => {
+  try {
+    const parseResult = auditQuerySchema.safeParse(req.query);
+    if (!parseResult.success) {
+      return next(AppError.fromZod(parseResult.error));
+    }
+    const q = parseResult.data;
+    const organizationId = req.params.organizationId;
+    const page = await auditReader.listAuditLogs({ organizationId, ...q });
+    const actions = q.cursor ? undefined : await auditReader.listActions(organizationId);
+    res.status(200).json({ status: 'success', data: { ...page, ...(actions ? { actions } : {}) } });
+  } catch (err) {
+    next(AppError.from(err));
+  }
+});
+
+// Phase 5.5: organization usage analytics (Admin only): counts only, under the tenant's RLS.
+router.get('/:organizationId/analytics', requireOrgAdmin, async (req, res, next) => {
+  try {
+    const parseResult = zod.object({
+      days: zod.enum(['7', '30', '90']).optional(),
+    }).strict().safeParse(req.query);
+    if (!parseResult.success) {
+      return next(AppError.fromZod(parseResult.error));
+    }
+    const analytics = await orgAnalytics.getOrgAnalytics({
+      organizationId: req.params.organizationId,
+      days: Number(parseResult.data.days || 30),
+    });
+    res.status(200).json({ status: 'success', data: analytics });
+  } catch (err) {
+    next(AppError.from(err));
+  }
+});
+
 // Get members of organization (Admin only)
 router.get('/:organizationId/members', requireOrgAdmin, async (req, res, next) => {
   try {
@@ -170,7 +241,8 @@ router.get('/:organizationId/members', requireOrgAdmin, async (req, res, next) =
   }
 });
 
-// Add member to organization (Admin only)
+// Change an active member's role (Admin only). Phase 5.2 (M2): new or removed people are never
+// added here; they join through invitations. Unknown emails and non-members get the same 404.
 router.post('/:organizationId/members', orgWriteRateLimiter, requireOrgAdmin, async (req, res, next) => {
   try {
     const { organizationId } = req.params;
@@ -183,8 +255,8 @@ router.post('/:organizationId/members', orgWriteRateLimiter, requireOrgAdmin, as
     const user = await userRepo.findByEmail(email);
 
     if (!user) {
-      // The address is not echoed back: responses and logs never carry it.
-      return next(new AppError('No registered user has that email address. They must register first.', 404));
+      // The address is not echoed back, and the answer equals setMemberRole's "not a member".
+      return next(orgRepo.notAMemberError());
     }
 
     // This endpoint also changes an existing member's role (upsert). It never demotes the
@@ -197,17 +269,15 @@ router.post('/:organizationId/members', orgWriteRateLimiter, requireOrgAdmin, as
       role,
     });
 
-    // A new (or re-added) member is MEMBER_ADD; a change of an active member's role is its own event.
-    const roleChange = previousRole !== null;
     await auditRepo.log({
       organizationId,
       actorId: req.user.id,
-      action: roleChange ? 'MEMBER_ROLE_CHANGE' : 'MEMBER_ADD',
+      action: 'MEMBER_ROLE_CHANGE',
       resourceId: user.id,
-      metadata: roleChange ? { email, previousRole, role } : { email, role },
+      metadata: { email, previousRole, role },
     });
 
-    res.status(201).json({ status: 'success', data: { membership } });
+    res.status(200).json({ status: 'success', data: { membership } });
   } catch (err) {
     next(AppError.from(err));
   }

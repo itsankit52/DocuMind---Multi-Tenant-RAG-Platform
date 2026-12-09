@@ -150,6 +150,21 @@ function createHealthRouter({
     });
   });
 
+  // Phase 5.9: which build is running (deployment verification). The commit is public
+  // information about the code, never configuration: no environment values are returned.
+  router.get('/version', (req, res) => {
+    const raw = process.env.APP_GIT_COMMIT && process.env.APP_GIT_COMMIT !== 'unknown'
+      ? process.env.APP_GIT_COMMIT
+      : process.env.RENDER_GIT_COMMIT;
+    const commit = typeof raw === 'string' && /^[0-9a-f]{7,40}$/i.test(raw) ? raw.toLowerCase() : null;
+    res.status(200).json({
+      service: 'documind-api',
+      commit,
+      shortCommit: commit ? commit.slice(0, 7) : null,
+      node: process.versions.node,
+    });
+  });
+
   router.get('/live', (req, res) => {
     res.status(200).json({
       status: 'alive',

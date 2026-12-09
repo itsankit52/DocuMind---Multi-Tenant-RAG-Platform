@@ -4,7 +4,7 @@
  *  - the last active admin can never be removed (409), also under concurrency
  *  - removal and its MEMBER_REMOVE audit entry commit or roll back together
  *  - cross-organization requests never touch another organization's members
- *  - role changes of active members are audited as MEMBER_ROLE_CHANGE (new members: MEMBER_ADD)
+ *  - role changes of active members are audited as MEMBER_ROLE_CHANGE (Phase 5.2: no adding by email)
  * Real PostgreSQL (documind_test) and Redis test database.
  */
 
@@ -164,18 +164,18 @@ describe('removing a member', () => {
 });
 
 describe('member audit events', () => {
-  test('re-adding a removed member is MEMBER_ADD; changing an active member\'s role is MEMBER_ROLE_CHANGE', async () => {
+  // Phase 5.2 (M2): a removed member is re-invited, never silently re-added by email
+  test('a removed member cannot be re-added by email (404); changing an active member\'s role is MEMBER_ROLE_CHANGE', async () => {
     const slug = 'rm-audit';
-    const o = await h.createOrgWithUsers(slug, ['admin', 'removed']);
+    const o = await h.createOrgWithUsers(slug, ['admin', 'removed', 'viewer']);
     const add = await api(o.users.admin.token).post(`/api/organizations/${o.orgId}/members`).send({ email: email(slug, 'removed'), role: 'viewer' });
-    expect(add.status).toBe(201);
-    expect(await membership(o.orgId, o.users.removed.id)).toEqual({ role: 'viewer', status: 'active' });
-    expect((await audits(o.orgId, 'MEMBER_ADD')).map(a => a.metadata)).toEqual([{ email: email(slug, 'removed'), role: 'viewer' }]);
+    expect(add.status).toBe(404);
+    expect(await membership(o.orgId, o.users.removed.id)).toEqual({ role: 'member', status: 'removed' });
+    expect(await audits(o.orgId, 'MEMBER_ADD')).toHaveLength(0);
 
-    const change = await api(o.users.admin.token).post(`/api/organizations/${o.orgId}/members`).send({ email: email(slug, 'removed'), role: 'member' });
-    expect(change.status).toBe(201);
-    expect((await audits(o.orgId, 'MEMBER_ROLE_CHANGE')).map(a => a.metadata)).toEqual([{ email: email(slug, 'removed'), previousRole: 'viewer', role: 'member' }]);
-    expect(await audits(o.orgId, 'MEMBER_ADD')).toHaveLength(1);
+    const change = await api(o.users.admin.token).post(`/api/organizations/${o.orgId}/members`).send({ email: email(slug, 'viewer'), role: 'member' });
+    expect(change.status).toBe(200);
+    expect((await audits(o.orgId, 'MEMBER_ROLE_CHANGE')).map(a => a.metadata)).toEqual([{ email: email(slug, 'viewer'), previousRole: 'viewer', role: 'member' }]);
   });
 
   test('adding an unregistered email returns 404 without echoing the address', async () => {
@@ -183,6 +183,6 @@ describe('member audit events', () => {
     const res = await api(o.users.admin.token).post(`/api/organizations/${o.orgId}/members`).send({ email: 'nobody-here@example.com', role: 'member' });
     expect(res.status).toBe(404);
     expect(JSON.stringify(res.body)).not.toContain('nobody-here');
-    expect(res.body.message).toMatch(/must register first/);
+    expect(res.body.message).toMatch(/Send them an invitation/);
   });
 });

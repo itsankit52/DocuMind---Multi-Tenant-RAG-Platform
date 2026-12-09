@@ -78,7 +78,7 @@ async function truncateAll() {
   await pool.query(
     'TRUNCATE organizations, users, memberships, documents, document_processing_jobs, ' +
     'document_chunks, outbox_events, conversations, messages, citations, audit_logs, ' +
-    'organization_invitations CASCADE',
+    'organization_invitations, email_verifications CASCADE',
   );
 }
 
