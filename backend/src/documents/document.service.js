@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const { uuidv7 } = require('uuidv7');
 const minioService = require('../storage/minio.service');
 const rabbitmqService = require('../queue/rabbitmq.service');
+const { withPublishTimeout } = require('../queue/publish-timeout');
 const qdrantService = require('../vector/qdrant.service');
 const docRepo = require('../repositories/document.repository');
 const jobRepo = require('../repositories/job.repository');
@@ -201,7 +202,9 @@ class DocumentService {
 
     // Step 3: Publish to RabbitMQ (Transactional Outbox Publisher)
     try {
-      await rabbitmqService.publish(result.jobPayload);
+      // Phase 4.6: bounded confirm wait — a stalled broker must not hang the request; on timeout
+      // the event stays pending in the outbox and the worker's relay publishes it.
+      await withPublishTimeout(rabbitmqService.publish(result.jobPayload));
       await outboxRepo.markPublished({ query: (q, v) => require('../db').pool.query(q, v) }, result.outbox.id);
     } catch (pubErr) {
       console.warn('⚠️ Warning: Direct RabbitMQ publish failed, message remains in outbox:', pubErr.message);
@@ -336,7 +339,9 @@ class DocumentService {
     });
 
     try {
-      await rabbitmqService.publish(result.jobPayload);
+      // Phase 4.6: bounded confirm wait — a stalled broker must not hang the request; on timeout
+      // the event stays pending in the outbox and the worker's relay publishes it.
+      await withPublishTimeout(rabbitmqService.publish(result.jobPayload));
       await outboxRepo.markPublished({ query: (q, v) => require('../db').pool.query(q, v) }, result.outbox.id);
     } catch (pubErr) {
       console.warn('⚠️ Warning: Direct RabbitMQ publish failed on reprocess:', pubErr.message);

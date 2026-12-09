@@ -5,7 +5,7 @@
  */
 const crypto = require('crypto');
 const {
-  iterateUpsertBatches, resolveBatchLimits, ENVELOPE_BYTES,
+  iterateUpsertBatches, resolveBatchLimits, ENVELOPE_BYTES, serializePoint, float32Shortest,
   DEFAULT_MAX_BATCH_BYTES, DEFAULT_MAX_BATCH_POINTS, MAX_MAX_BATCH_BYTES, MAX_MAX_BATCH_POINTS,
 } = require('../../src/vector/upsert-batches');
 
@@ -20,7 +20,9 @@ function point(i, { dim = 8, extra = {} } = {}) {
     payload: { organization_id: ORG, document_id: DOC, chunk_id: id, chunk_index: i, ...extra },
   };
 }
-const pointBytes = p => Buffer.byteLength(JSON.stringify({ id: p.id, vector: p.vector, payload: p.payload }), 'utf8');
+const pointBytes = p => Buffer.byteLength(serializePoint(p), 'utf8');
+/** A point as it is sent: same shape, each vector value in float32-shortest form (Phase 4.5 P2). */
+const asSent = p => ({ id: p.id, vector: p.vector.map(float32Shortest), payload: p.payload });
 const all = (points, limits) => [...iterateUpsertBatches(points, limits)];
 
 /** Every invariant of a batch split, checked against the input. */
@@ -40,7 +42,9 @@ function expectFaithful(points, batches, { maxBytes, maxPoints }) {
     expectedFirst += b.count;
   }
   // No missing, duplicated or reordered points; structure, ids, vectors and payloads unchanged
-  expect(seen).toEqual(points.map(p => ({ id: p.id, vector: p.vector, payload: p.payload })));
+  expect(seen).toEqual(points.map(asSent));
+  // The invariant that matters: Qdrant stores float32, and the stored values are unchanged
+  seen.forEach((p, i) => p.vector.forEach((v, k) => expect(Math.fround(v)).toBe(Math.fround(points[i].vector[k]))));
   expect(new Set(seen.map(p => p.id)).size).toBe(points.length);
 }
 
@@ -74,19 +78,19 @@ describe('iterateUpsertBatches', () => {
     expect(all([])).toEqual([]);
   });
 
-  test('one point: one batch, body identical to the former single-request body', () => {
+  test('one point: one batch, same body shape as the former single request (compact vector)', () => {
     const p = point(0, { dim: 768 });
     const [b, ...rest] = all([p]);
     expect(rest).toEqual([]);
-    expect(b.body).toBe(JSON.stringify({ points: [{ id: p.id, vector: p.vector, payload: p.payload }] }));
+    expect(b.body).toBe(JSON.stringify({ points: [asSent(p)] }));
     expect(b.count).toBe(1);
   });
 
-  test('points fitting one batch: one body, byte-identical to the old JSON.stringify of all points', () => {
+  test('points fitting one batch: one body, equal to JSON.stringify of all points as sent', () => {
     const points = Array.from({ length: 25 }, (_, i) => point(i, { dim: 768 }));
     const batches = all(points);
     expect(batches).toHaveLength(1);
-    expect(batches[0].body).toBe(JSON.stringify({ points: points.map(p => ({ id: p.id, vector: p.vector, payload: p.payload })) }));
+    expect(batches[0].body).toBe(JSON.stringify({ points: points.map(asSent) }));
     expectFaithful(points, batches, resolveBatchLimits());
   });
 
@@ -103,7 +107,8 @@ describe('iterateUpsertBatches', () => {
   });
 
   test('exact size boundary: a batch of exactly maxBytes is allowed; one byte less splits it', () => {
-    const points = [point(0), point(1), point(2)];
+    // dim 24: three points stay above the 1 KiB floor with the compact float32 encoding (P2)
+    const points = [point(0, { dim: 24 }), point(1, { dim: 24 }), point(2, { dim: 24 })];
     const exact = ENVELOPE_BYTES + points.reduce((s, p) => s + pointBytes(p), 0) + (points.length - 1);
     expect(exact).toBeGreaterThanOrEqual(1024);
     const fits = all(points, { maxBytes: exact });

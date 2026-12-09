@@ -69,7 +69,9 @@ async function fakeQdrant({ fail = () => null, delayMs = 0 } = {}) {
   };
 }
 
-const asSent = points => points.map(p => ({ id: p.id, vector: p.vector, payload: p.payload }));
+const { float32Shortest } = require('../../src/vector/upsert-batches');
+// As sent: vector values in float32-shortest form (Phase 4.5 P2); the stored float32 is the same
+const asSent = points => points.map(p => ({ id: p.id, vector: p.vector.map(float32Shortest), payload: p.payload }));
 
 describe('QdrantService.upsertPoints batching (fake Qdrant)', () => {
   let fake;

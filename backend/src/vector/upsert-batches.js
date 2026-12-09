@@ -6,8 +6,11 @@
  * default request limit (service.max_request_size_mb = 32). This module splits the points into
  * request bodies bounded by the ACTUAL serialized size in bytes, with a point-count cap on top.
  *
- * - Each point is serialized exactly once, as `{"id","vector","payload"}` in that key order: the
- *   same shape the single request used, so a one-batch body is byte-identical to the old body.
+ * - Each point is serialized exactly once, as `{"id","vector","payload"}` in that key order (the
+ *   shape the single request used).
+ * - Phase 4.5 (P2): each vector component is written as the shortest decimal that converts to the
+ *   same float32. Qdrant stores vectors as float32, so the stored values are identical, but the
+ *   body is about a third smaller: Workers AI returns float32 values printed with ~17.6 digits.
  * - Body size = envelope `{"points":[` + `]}` + point JSON bytes (UTF-8, after JSON escaping)
  *   + one comma between points. Computed exactly, not estimated from the point count.
  * - Batches are produced lazily (generator), so only one batch body is held in memory at a time.
@@ -15,6 +18,28 @@
  * - A single point that cannot fit the byte budget on its own is a permanent error (the same
  *   input always fails), raised when that point is reached.
  */
+
+/**
+ * Shortest decimal that converts back to the same float32 as `x` (Math.fround). Non-finite values
+ * are returned unchanged (rejected by point validation before serialization).
+ */
+function float32Shortest(x) {
+  if (!Number.isFinite(x)) return x;
+  const f = Math.fround(x);
+  if (f === 0) return 0;
+  for (let p = 6; p < 9; p++) {
+    const candidate = Number(f.toPrecision(p));
+    if (Math.fround(candidate) === f) return candidate;
+  }
+  return Number(f.toPrecision(9)); // 9 significant digits always round-trip a float32
+}
+
+/** One point as request JSON: `{"id","vector","payload"}`, vector in float32-shortest form. */
+function serializePoint(p) {
+  const v = p.vector; // read once (points may be lazy/proxied)
+  const vector = Array.isArray(v) || ArrayBuffer.isView(v) ? Array.from(v, float32Shortest) : v;
+  return JSON.stringify({ id: p.id, vector, payload: p.payload });
+}
 
 const BODY_PREFIX = '{"points":[';
 const BODY_SUFFIX = ']}';
@@ -78,7 +103,7 @@ function* iterateUpsertBatches(points, limits) {
 
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
-    const json = JSON.stringify({ id: p.id, vector: p.vector, payload: p.payload });
+    const json = serializePoint(p);
     const size = Buffer.byteLength(json, 'utf8');
     if (ENVELOPE_BYTES + size > maxBytes) throw oversizedPointError(p, size, maxBytes);
 
@@ -94,6 +119,8 @@ function* iterateUpsertBatches(points, limits) {
 
 module.exports = {
   iterateUpsertBatches,
+  serializePoint,
+  float32Shortest,
   resolveBatchLimits,
   DEFAULT_MAX_BATCH_BYTES,
   DEFAULT_MAX_BATCH_POINTS,

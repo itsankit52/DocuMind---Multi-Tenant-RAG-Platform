@@ -25,7 +25,8 @@ class RagService {
    * validation -> tenant-filtered retrieval (embedding, Qdrant organization_id filter,
    * PostgreSQL RLS cross-check) -> injection-safe context construction -> optional history.
    *
-   * @param {object} params - { organizationId, question, topK, scoreThreshold, conversationContext }
+   * @param {object} params - { organizationId, question, topK, scoreThreshold, conversationContext, stats }
+   *   `stats` (optional, Phase 4.5 P1): retrieval timings and counts for the chat timing log.
    * @returns {Promise<object>} - { trimmedQuestion, effectiveTopK, hasContext, fullContextText, sources }
    */
   async prepareGroundedContext({
@@ -34,6 +35,7 @@ class RagService {
     topK,
     scoreThreshold,
     conversationContext,
+    stats,
   }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
@@ -51,6 +53,7 @@ class RagService {
       question: trimmedQuestion,
       topK: effectiveTopK,
       scoreThreshold,
+      stats,
     });
 
     // Step 2: No relevant documents/chunks exist

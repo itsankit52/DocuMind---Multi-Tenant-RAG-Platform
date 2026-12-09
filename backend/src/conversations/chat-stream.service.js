@@ -72,6 +72,11 @@ function raceAbort(promise, signal) {
   });
 }
 
+/** Whole milliseconds since an hrtime.bigint() timestamp. */
+function msSince(start) {
+  return Math.round(Number(process.hrtime.bigint() - start) / 1e6);
+}
+
 function toCitationDto(c) {
   return {
     id: c.id,
@@ -186,6 +191,7 @@ class ChatStreamService {
       conversationContext: chatService._buildConversationContext(historyMessages, trimmedContent),
       replay: null,
       receivedAt,
+      prepareMs: msSince(receivedAt),
     };
   }
 
@@ -198,7 +204,19 @@ class ChatStreamService {
    * @param {function(string, object): boolean} io.emit
    * @returns {Promise<{ status: 'completed'|'replayed'|'failed'|'cancelled', code?: string }>}
    */
-  async runStream(prepared, { signal, emit: rawEmit }) {
+  async runStream(prepared, io) {
+    // Phase 4.5 (P1): one structured timing line per stream, whatever the outcome.
+    const timing = { startedAt: process.hrtime.bigint(), retrieval: {} };
+    let result;
+    try {
+      result = await this._runStream(prepared, io, timing);
+      return result;
+    } finally {
+      this._logTiming(prepared, timing, result);
+    }
+  }
+
+  async _runStream(prepared, { signal, emit: rawEmit }, timing) {
     const { organizationId, userId, conversation, userMessage } = prepared;
     const conversationId = conversation.id;
 
@@ -214,6 +232,7 @@ class ChatStreamService {
         firstTokenSeen = true;
         if (prepared.receivedAt) {
           safe(() => metrics.chatTimeToFirstToken.observe({ context: contextLabel }, secondsSince(prepared.receivedAt)));
+          timing.chatFirstOutputMs = msSince(prepared.receivedAt);
         }
       }
       return rawEmit(event, data);
@@ -235,12 +254,16 @@ class ChatStreamService {
           organizationId,
           question: prepared.trimmedContent,
           conversationContext: prepared.conversationContext,
+          stats: timing.retrieval,
         }), signal);
       } catch (err) {
         if (signal.aborted) throw err;
         throw new StreamFailure('RETRIEVAL_ERROR', err);
       }
       safe(() => metrics.chatStreamStageDuration.observe({ stage: 'grounding' }, secondsSince(groundingStart)));
+      timing.groundingMs = msSince(groundingStart);
+      timing.chunks = grounding.sources ? grounding.sources.length : 0;
+      timing.contextChars = grounding.hasContext ? grounding.fullContextText.length : 0;
 
       if (!grounding.hasContext) {
         accumulated = ragService.NO_CONTEXT_ANSWER;
@@ -248,7 +271,8 @@ class ChatStreamService {
       } else {
         contextLabel = 'found';
         sources = grounding.sources;
-        ({ accumulated, finishReason } = await this._generate(grounding, signal, emit));
+        ({ accumulated, finishReason } = await this._generate(grounding, signal, emit, timing));
+        timing.finishReason = finishReason;
         const reason = ['stop', 'length'].includes(finishReason) ? finishReason : 'other';
         safe(() => metrics.llmFinish.inc({ mode: 'stream', reason }));
       }
@@ -293,6 +317,7 @@ class ChatStreamService {
     for (const c of citations) {
       emit('citation', toCitationDto(c));
     }
+    timing.replyChars = accumulated.length;
     emit('done', { conversationId, messageId: assistantMessage.id, finishReason });
 
     this._audit(prepared, 'CHAT_STREAM_COMPLETED', {
@@ -311,7 +336,7 @@ class ChatStreamService {
   // ─────────────────────────────────────────────────────────────────────────
 
   /** Stream tokens from the LLM provider, enforcing the response-size limit. */
-  async _generate(grounding, signal, emit) {
+  async _generate(grounding, signal, emit, timing = {}) {
     const maxChars = env.MAX_STREAMED_RESPONSE_CHARS || 10000;
     // Internal controller lets us stop the upstream LLM request on size overflow as well as on client abort
     const llmController = new AbortController();
@@ -332,6 +357,7 @@ class ChatStreamService {
           if (firstProviderToken) {
             firstProviderToken = false;
             safe(() => metrics.llmTimeToFirstToken.observe(secondsSince(llmStart)));
+            timing.llmFirstOutputMs = msSince(llmStart);
           }
           if (tooLarge || llmController.signal.aborted) return;
           if (accumulated.length + text.length > maxChars) {
@@ -344,6 +370,7 @@ class ChatStreamService {
         },
       });
 
+      timing.generationMs = msSince(llmStart);
       if (accumulated.trim().length === 0) {
         accumulated = EMPTY_ANSWER_FALLBACK;
         emit('token', { text: accumulated });
@@ -356,6 +383,37 @@ class ChatStreamService {
     } finally {
       signal.removeEventListener('abort', forwardAbort);
     }
+  }
+
+  /**
+   * Phase 4.5 (P1): one `rag.chat.timing` log line per stream — durations, counts, outcome codes
+   * and the question-vector cache result only. Never question/answer text, document names or
+   * user/organization/conversation ids. Field names avoid the logger's redacted words.
+   */
+  _logTiming(prepared, timing, result) {
+    try {
+      const r = timing.retrieval || {};
+      logger.info('rag.chat.timing', {
+        outcome: result ? result.status : 'exception',
+        code: result && result.code ? result.code : undefined,
+        totalMs: msSince(prepared.receivedAt || timing.startedAt),
+        prepareMs: prepared.prepareMs,
+        groundingMs: timing.groundingMs,
+        queryCache: r.cache,
+        encodeMs: r.encodeMs,
+        searchMs: r.searchMs,
+        verifyMs: r.verifyMs,
+        hits: r.hits,
+        chunks: timing.chunks,
+        contextChars: timing.contextChars,
+        historyChars: prepared.conversationContext ? prepared.conversationContext.length : 0,
+        llmFirstOutputMs: timing.llmFirstOutputMs,
+        chatFirstOutputMs: timing.chatFirstOutputMs,
+        generationMs: timing.generationMs,
+        finishReason: timing.finishReason,
+        replyChars: timing.replyChars,
+      });
+    } catch (_) { /* logging must never affect the stream */ }
   }
 
   /** Map any failure to one safe terminal event + one audit record. Nothing is persisted. */

@@ -4,6 +4,7 @@
  * schemes. Images are not rendered to avoid loading remote content from model output.
  */
 
+import { memo } from 'react';
 import Markdown from 'react-markdown';
 
 const components = {
@@ -12,10 +13,12 @@ const components = {
   pre: ({ node, ...props }) => <pre className="code-block" {...props} />,
 };
 
-export function MessageContent({ text }) {
+// Phase 4.8: memoized — the only prop is the text, so earlier messages are not re-parsed
+// when unrelated props (e.g. canRetry at the start/end of every turn) change.
+export const MessageContent = memo(function MessageContent({ text }) {
   return (
     <div className="markdown">
       <Markdown skipHtml components={components}>{text || ''}</Markdown>
     </div>
   );
-}
+});

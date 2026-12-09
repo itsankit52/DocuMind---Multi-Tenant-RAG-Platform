@@ -206,11 +206,23 @@ describe('useDocuments status polling', () => {
     documentApi.list
       .mockResolvedValueOnce(listOf(doc({ status: 'processing' })))
       .mockRejectedValue(toApiError(0));
-    renderHook(() => useDocuments('org-a', { pollIntervalMs: 5 }));
+    const { result } = renderHook(() => useDocuments('org-a', { pollIntervalMs: 5 }));
     await new Promise(r => setTimeout(r, 600));
     const calls = documentApi.list.mock.calls.length;
     expect(calls).toBeLessThanOrEqual(7); // 1 load + at most 5 failed polls (+ scheduling slack)
     await new Promise(r => setTimeout(r, 200));
     expect(documentApi.list).toHaveBeenCalledTimes(calls);
+    // Phase 4.8: giving up is reported instead of leaving the list silently "Processing"
+    expect(result.current.error).toBeTruthy();
+  });
+
+  it('a single failed background poll stays silent (Phase 4.8)', async () => {
+    documentApi.list
+      .mockResolvedValueOnce(listOf(doc({ status: 'processing' })))
+      .mockRejectedValueOnce(toApiError(0))
+      .mockResolvedValue(listOf(doc({ status: 'ready' })));
+    const { result } = renderHook(() => useDocuments('org-a', { pollIntervalMs: 5 }));
+    await waitFor(() => expect(result.current.documents[0]?.status).toBe('ready'));
+    expect(result.current.error).toBeNull();
   });
 });

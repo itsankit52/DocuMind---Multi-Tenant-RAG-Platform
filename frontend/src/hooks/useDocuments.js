@@ -61,8 +61,10 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
       return docs;
     } catch (err) {
       if (!active.current || seq !== requestSeq.current) return null;
-      if (!silent) setError(err);
       pollErrors.current += 1;
+      // Phase 4.8: background polling stops after MAX_POLL_ERRORS failures; say so instead of
+      // leaving documents silently stuck in "Processing".
+      if (!silent || pollErrors.current >= MAX_POLL_ERRORS) setError(err);
       return null;
     } finally {
       if (active.current && seq === requestSeq.current && !silent) setLoading(false);

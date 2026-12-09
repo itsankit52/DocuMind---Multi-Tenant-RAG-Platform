@@ -41,10 +41,11 @@ class RetrievalService {
   /**
    * Retrieve relevant document chunks for a question under strict tenant context.
    *
-   * @param {object} params - { organizationId, question, topK, scoreThreshold }
+   * @param {object} params - { organizationId, question, topK, scoreThreshold, stats }
+   *   `stats` (optional, Phase 4.5 P1) receives stage timings and counts — numbers only.
    * @returns {Promise<Array<object>>} - List of verified chunk objects with similarity scores
    */
-  async retrieveContext({ organizationId, question, topK, scoreThreshold }) {
+  async retrieveContext({ organizationId, question, topK, scoreThreshold, stats }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required for retrieval.', 403);
     }
@@ -53,12 +54,15 @@ class RetrievalService {
     const k = Math.min(Math.max(1, topK || env.RAG_TOP_K || 5), 50); // Clamp between 1 and 50
     const threshold = scoreThreshold !== undefined ? scoreThreshold : (env.RAG_SCORE_THRESHOLD || 0.0);
 
+    const now = () => Number(process.hrtime.bigint() / 1000000n);
+    let t0 = now();
+
     // Stage 1: Generate query embedding
     let queryVector;
     try {
       // Cached per organization in Redis (fail-open); retrieval below always runs live
       queryVector = await embeddingCache.getOrCompute(
-        { organizationId, model: embeddingService.version, question: validatedQuestion },
+        { organizationId, model: embeddingService.version, question: validatedQuestion, stats },
         () => embeddingService.embedText(validatedQuestion),
       );
     } catch (embErr) {
@@ -66,6 +70,9 @@ class RetrievalService {
       logger.warn('Query embedding failed', { error: embErr });
       throw new AppError('Failed to generate query embedding. Please try again shortly.', 503);
     }
+
+    if (stats) stats.encodeMs = now() - t0;
+    t0 = now();
 
     // Stage 2: Qdrant similarity search with mandatory organization_id filter
     let searchResults;
@@ -89,6 +96,10 @@ class RetrievalService {
       throw new AppError('Document search is temporarily unavailable. Please try again shortly.', 503);
     }
 
+    if (stats) {
+      stats.searchMs = now() - t0;
+      stats.hits = searchResults ? searchResults.length : 0;
+    }
     if (!searchResults || searchResults.length === 0) {
       return [];
     }
@@ -113,6 +124,7 @@ class RetrievalService {
     }
 
     // Stage 3: Two-stage cross-verification in PostgreSQL under tenant RLS transaction
+    t0 = now();
     const verifiedChunks = await withTenantTransaction(organizationId, async (client) => {
       const dbChunks = await chunkRepo.findChunksWithDocumentByIds(client, candidateChunkIds);
 
@@ -147,6 +159,7 @@ class RetrievalService {
       return safeChunks.slice(0, k);
     });
 
+    if (stats) stats.verifyMs = now() - t0;
     return verifiedChunks;
   }
 }

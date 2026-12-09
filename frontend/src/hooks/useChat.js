@@ -4,7 +4,9 @@
  * and shows in-flight progress.
  *
  * One AbortController per stream. It is aborted on Stop, on conversation switch and on
- * unmount; the backend then cancels generation and persists nothing for that turn.
+ * unmount; the backend then cancels generation and saves no answer for that turn. The question
+ * itself is already saved when generation starts, so a Retry after a failure or drop sends it
+ * again and history then shows it twice (the first without an answer).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';

@@ -66,11 +66,16 @@ function record(result) {
 /**
  * Return the cached embedding for (organization, model, question), or compute it with
  * `compute()` and store it. `compute` errors propagate unchanged; cache errors never do.
+ * `stats` (optional, Phase 4.5 P1): receives `cache` = 'hit' | 'miss' | 'off' for timing logs.
  */
-async function getOrCompute({ organizationId, model, question }, compute) {
+async function getOrCompute({ organizationId, model, question, stats }, compute) {
   const ttl = ttlSeconds();
   const client = ttl ? readyClient() : null;
-  if (!client) return compute();
+  const note = (v) => { if (stats) stats.cache = v; };
+  if (!client) {
+    note('off');
+    return compute();
+  }
 
   const key = cacheKey(organizationId, model, question);
   try {
@@ -79,6 +84,7 @@ async function getOrCompute({ organizationId, model, question }, compute) {
       const vector = decode(raw);
       if (vector) {
         record('hit');
+        note('hit');
         return vector;
       }
     }
@@ -88,6 +94,7 @@ async function getOrCompute({ organizationId, model, question }, compute) {
   }
 
   record('miss');
+  note('miss');
   const vector = await compute();
   if (!isVector(vector)) return vector;
   // Return exactly what a later hit returns, so results never depend on the cache state
