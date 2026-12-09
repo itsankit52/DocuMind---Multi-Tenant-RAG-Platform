@@ -44,3 +44,18 @@ desktop.ini
 
 DATABASE_DESIGN.md
 .gitattributes
+
+# Local-only docs (not pushed; kept on disk)
+docs/perf/
+docs/performance/CONNECTION-CRASH-FIX-REVIEW.md
+docs/performance/NEON-MIGRATION-RUNBOOK.md
+docs/performance/PHASE-4-3-PRODUCTION-BENCHMARK-REPORT.md
+docs/performance/PHASE-4-4-DATABASE-COST-INVESTIGATION.md
+docs/performance/PHASE-4-4-SCHEDULER-RELIABILITY-REVIEW.md
+docs/performance/PHASE-4-5-AI-RAG-OPTIMIZATION-REPORT.md
+docs/performance/PHASE-4-6-RABBITMQ-OPTIMIZATION-REPORT.md
+docs/performance/PHASE-4-8-FRONTEND-SSE-OPTIMIZATION-REPORT.md
+docs/performance/PHASE-4-9-INFRASTRUCTURE-AND-COST-OPTIMIZATION-REPORT.md
+docs/performance/PHASE-4-FINAL-PRODUCTION-VALIDATION-REPORT.md
+docs/performance/WORKER-RESTART-INCIDENT-REPORT.md
+docs/security/
