@@ -12,6 +12,7 @@ const app = require('../../src/app');
 const { pool } = require('../../src/db');
 const env = require('../../src/config/env');
 const mailer = require('../../src/email/mailer');
+const logger = require('../../src/observability/logger');
 const { getRedisClient } = require('../../src/middleware/rate-limiter');
 const { MAX_PENDING_PER_EMAIL } = require('../../src/auth/email-verification');
 const { latestVerificationToken, registerAndVerify } = require('./signup.helpers');
@@ -130,25 +131,136 @@ describe('H1/L1: email-verified sign-up', () => {
       env.EMAIL_PROVIDER = saved;
     }
   });
+});
 
-  test('Brevo provider: HTTPS API call with the configured sender; provider failure → 503, no detail', async () => {
-    const saved = { p: env.EMAIL_PROVIDER, k: env.BREVO_API_KEY, f: env.EMAIL_FROM_ADDRESS };
-    Object.assign(env, { EMAIL_PROVIDER: 'brevo', BREVO_API_KEY: 'test-key-not-real', EMAIL_FROM_ADDRESS: 'noreply@documind.test' });
-    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response('{}', { status: 201 }))
-      .mockResolvedValueOnce(new Response('{"message":"key test-key-not-real invalid"}', { status: 401 }));
+describe('MailerSend provider (fetch mocked; no email leaves the process)', () => {
+  const KEY = 'mlsn.test_key_not_real';
+  const accepted = () => new Response(null, { status: 202, headers: { 'x-message-id': '5e42957d51f1d94a1070a733' } });
+  let saved;
+  let fetchSpy;
+  let logSpy;
+  let warnSpy;
+  const sendFailures = () => logSpy.mock.calls.filter(c => c[0] === 'Email send failed').map(c => c[1]);
+  beforeEach(() => {
+    saved = { p: env.EMAIL_PROVIDER, k: env.MAILERSEND_API_KEY, f: env.EMAIL_FROM_ADDRESS, n: env.EMAIL_FROM_NAME };
+    Object.assign(env, { EMAIL_PROVIDER: 'mailersend', MAILERSEND_API_KEY: KEY, EMAIL_FROM_ADDRESS: 'noreply@documind.test', EMAIL_FROM_NAME: 'DocuMind' });
+    fetchSpy = jest.spyOn(global, 'fetch');
+    logSpy = jest.spyOn(logger, 'error').mockImplementation(() => {});
+    warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    fetchSpy.mockRestore();
+    logSpy.mockRestore();
+    warnSpy.mockRestore();
+    Object.assign(env, { EMAIL_PROVIDER: saved.p, MAILERSEND_API_KEY: saved.k, EMAIL_FROM_ADDRESS: saved.f, EMAIL_FROM_NAME: saved.n });
+  });
+
+  test('sends through the MailerSend API (202, empty body); the emailed link verifies the account', async () => {
+    fetchSpy.mockResolvedValueOnce(accepted());
+    const res = await register({ email: 'ms1@documind.test', password: 'Password123!' });
+    expect(res.status).toBe(202);
+    expect(res.body.data).toEqual(expect.objectContaining({ verificationRequired: true }));
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(url).toBe('https://api.mailersend.com/v1/email');
+    expect(init.method).toBe('POST');
+    expect(init.headers.authorization).toBe(`Bearer ${KEY}`);
+    expect(init.headers['content-type']).toBe('application/json');
+    expect(init.signal).toBeDefined(); // timeout
+    const body = JSON.parse(init.body);
+    expect(body).toEqual({
+      from: { email: 'noreply@documind.test', name: 'DocuMind' }, to: [{ email: 'ms1@documind.test' }],
+      subject: 'Confirm your email for DocuMind', text: expect.any(String), html: expect.any(String),
+    });
+    const token = /verify-email#token=([A-Za-z0-9_-]{43})/.exec(body.text)[1];
+    expect(body.html).toContain(`verify-email#token=${token}`);
+    expect((await verify(token)).status).toBe(200);
+    expect((await login('ms1@documind.test', 'Password123!')).status).toBe(200);
+    expect(sendFailures()).toEqual([]);
+  });
+
+  test('existing address: notice email through MailerSend, same 202, no link', async () => {
+    fetchSpy.mockResolvedValueOnce(accepted());
+    const res = await register({ email: 'p52_admin@documind.test', password: 'Whatever123!' });
+    expect(res.status).toBe(202);
+    const body = JSON.parse(fetchSpy.mock.calls[0][1].body);
+    expect(body.to).toEqual([{ email: 'p52_admin@documind.test' }]);
+    expect(body.text).not.toMatch(/verify-email#token=/);
+  });
+
+  test('provider rejection (422 unverified domain) → 503 without detail; only status and codes logged', async () => {
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'The given data was invalid.',
+      errors: { 'from.email': ['The from.email domain must be verified in your account to send emails. #MS42207'],
+        'to.0.email': ['ms2@documind.test is not allowed. #MS42225'] } }), { status: 422 }));
+    const failed = await register({ email: 'ms2@documind.test', password: 'Password123!' });
+    expect(failed.status).toBe(503);
+    expect(failed.text).not.toMatch(/mlsn|mailersend|MS422|verified in your account/i);
+    expect(sendFailures()).toEqual([{ provider: 'mailersend', reason: 'provider_error', status: 422, codes: ['MS42207', 'MS42225'] }]);
+    expect(JSON.stringify(logSpy.mock.calls)).not.toMatch(/mlsn\.test_key|ms2@|noreply@/);
+  });
+
+  test('202 with every recipient suppressed → 503; paused sending is accepted with a warning', async () => {
+    fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ message: 'There are some warnings for your request.',
+      warnings: [{ type: 'ALL_SUPPRESSED', warning: 'None of the recipients were sent this email.', recipients: [{ email: 'ms3@documind.test' }] }] }), { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 202, headers: { 'x-send-paused': 'true' } }));
+    expect((await register({ email: 'ms3@documind.test', password: 'Password123!' })).status).toBe(503);
+    expect(sendFailures()).toEqual([{ provider: 'mailersend', reason: 'provider_error', status: 202, codes: ['ALL_SUPPRESSED'] }]);
+    expect((await register({ email: 'ms4@documind.test', password: 'Password123!' })).status).toBe(202);
+    expect(warnSpy).toHaveBeenCalledWith('Email accepted but sending is paused on the MailerSend account', { provider: 'mailersend' });
+    expect(JSON.stringify([logSpy.mock.calls, warnSpy.mock.calls])).not.toMatch(/ms3@|ms4@/);
+  });
+
+  test('network failure, timeout, 429 and non-JSON 502 → 503', async () => {
+    fetchSpy.mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockRejectedValueOnce(Object.assign(new Error('timed out'), { name: 'TimeoutError' }))
+      .mockResolvedValueOnce(new Response('{"message":"Too Many Attempts."}', { status: 429, headers: { 'retry-after': '60' } }))
+      .mockResolvedValueOnce(new Response('<html>bad gateway</html>', { status: 502 }));
+    for (const email of ['ms5@documind.test', 'ms6@documind.test', 'ms7@documind.test', 'ms8@documind.test']) {
+      expect((await register({ email, password: 'Password123!' })).status).toBe(503);
+    }
+    expect(sendFailures()).toEqual([
+      { provider: 'mailersend', reason: 'provider_error' },
+      { provider: 'mailersend', reason: 'timeout' },
+      { provider: 'mailersend', reason: 'provider_error', status: 429, codes: undefined },
+      { provider: 'mailersend', reason: 'provider_error', status: 502, codes: undefined },
+    ]);
+  });
+});
+
+describe('email configuration validation', () => {
+  const load = (overrides) => {
+    const savedEnv = {};
+    for (const k of Object.keys(overrides)) savedEnv[k] = process.env[k];
+    const exit = jest.spyOn(process, 'exit').mockImplementation((code) => { throw new Error(`exit ${code}`); });
+    const err = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      expect((await register({ email: 'brevo1@documind.test', password: 'Password123!' })).status).toBe(202);
-      const [url, init] = fetchSpy.mock.calls[0];
-      expect(url).toBe('https://api.brevo.com/v3/smtp/email');
-      expect(init.headers['api-key']).toBe('test-key-not-real');
-      expect(JSON.parse(init.body)).toMatchObject({ sender: { email: 'noreply@documind.test' }, to: [{ email: 'brevo1@documind.test' }] });
-
-      const failed = await register({ email: 'brevo2@documind.test', password: 'Password123!' });
-      expect(failed.status).toBe(503);
-      expect(failed.text).not.toMatch(/test-key-not-real|brevo/i);
+      for (const [k, v] of Object.entries(overrides)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      let loaded;
+      jest.isolateModules(() => { loaded = require('../../src/config/env'); });
+      return loaded;
     } finally {
-      fetchSpy.mockRestore();
-      Object.assign(env, { EMAIL_PROVIDER: saved.p, BREVO_API_KEY: saved.k, EMAIL_FROM_ADDRESS: saved.f });
+      for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+      exit.mockRestore();
+      err.mockRestore();
+    }
+  };
+  const ms = { EMAIL_PROVIDER: 'mailersend', MAILERSEND_API_KEY: 'mlsn.test_key_not_real', EMAIL_FROM_ADDRESS: 'noreply@documind.test', APP_BASE_URL: 'http://localhost:5173' };
+
+  test('mailersend needs its key, a sender and APP_BASE_URL; brevo and resend are no longer accepted', () => {
+    expect(load(ms)).toMatchObject({ EMAIL_PROVIDER: 'mailersend', EMAIL_FROM_NAME: 'DocuMind' });
+    expect(() => load({ ...ms, MAILERSEND_API_KEY: undefined })).toThrow('exit 1');
+    expect(() => load({ ...ms, EMAIL_FROM_ADDRESS: undefined })).toThrow('exit 1');
+    expect(() => load({ ...ms, EMAIL_FROM_ADDRESS: 'not-an-address' })).toThrow('exit 1');
+    expect(() => load({ ...ms, APP_BASE_URL: undefined })).toThrow('exit 1');
+    expect(() => load({ EMAIL_PROVIDER: 'brevo' })).toThrow('exit 1');
+    expect(() => load({ EMAIL_PROVIDER: 'resend' })).toThrow('exit 1');
+  });
+
+  test('sender name cannot break the From header', () => {
+    expect(load({ ...ms, EMAIL_FROM_NAME: 'DocuMind Team' }).EMAIL_FROM_NAME).toBe('DocuMind Team');
+    for (const bad of ['Evil <x@y.z>', 'A"B', 'A\r\nBcc: x@y.z']) {
+      expect(() => load({ ...ms, EMAIL_FROM_NAME: bad })).toThrow('exit 1');
     }
   });
 });

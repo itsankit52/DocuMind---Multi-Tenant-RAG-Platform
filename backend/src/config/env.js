@@ -54,10 +54,11 @@ const envSchema = zod.object({
   // Phase 5.2: transactional email (sign-up verification). Unset = by NODE_ENV: test → memory
   // (captured for tests), development → log (link written to the log), production → disabled
   // (password sign-up answers 503; Google sign-in keeps working). Rules: src/email/mailer.js
-  EMAIL_PROVIDER: zod.enum(['brevo', 'log', 'memory', 'disabled']).optional(),
-  BREVO_API_KEY: zod.string().optional(),
+  EMAIL_PROVIDER: zod.enum(['mailersend', 'log', 'memory', 'disabled']).optional(),
+  MAILERSEND_API_KEY: zod.string().optional(),
   EMAIL_FROM_ADDRESS: zod.string().email().optional(),
-  EMAIL_FROM_NAME: zod.string().max(100).default('DocuMind'),
+  // Sender display name: no characters that could break the From header (MailerSend refuses < and >).
+  EMAIL_FROM_NAME: zod.string().max(100).regex(/^[^<>"\r\n]*$/, 'EMAIL_FROM_NAME must not contain <, >, " or line breaks').default('DocuMind'),
   EMAIL_TIMEOUT_MS: intVar('10000', 1000, 60000),
   EMAIL_VERIFICATION_TTL_HOURS: intVar('24', 1, 168),
   // Google sign-in (OAuth 2.0 / OpenID Connect, authorization-code flow + PKCE). Optional as a
@@ -198,15 +199,15 @@ const productionSchema = envSchema.superRefine((data, ctx) => {
   for (const issue of checkGoogleOAuthConfig({ ...data, APP_BASE_URL: appBaseUrl.value }).issues) {
     ctx.addIssue({ code: 'custom', path: [issue.path], message: issue.message });
   }
-  // Email (Phase 5.2): Brevo needs its key, a sender and a link origin; production never logs or
+  // Email (Phase 5.2): MailerSend needs its key, a sender and a link origin; production never logs or
   // captures verification links.
-  if (data.EMAIL_PROVIDER === 'brevo') {
-    if (!data.BREVO_API_KEY) ctx.addIssue({ code: 'custom', path: ['BREVO_API_KEY'], message: 'BREVO_API_KEY is required when EMAIL_PROVIDER=brevo' });
-    if (!data.EMAIL_FROM_ADDRESS) ctx.addIssue({ code: 'custom', path: ['EMAIL_FROM_ADDRESS'], message: 'EMAIL_FROM_ADDRESS is required when EMAIL_PROVIDER=brevo' });
-    if (!appBaseUrl.value) ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'APP_BASE_URL is required when EMAIL_PROVIDER=brevo (verification links)' });
+  if (data.EMAIL_PROVIDER === 'mailersend') {
+    if (!data.MAILERSEND_API_KEY) ctx.addIssue({ code: 'custom', path: ['MAILERSEND_API_KEY'], message: 'MAILERSEND_API_KEY is required when EMAIL_PROVIDER=mailersend' });
+    if (!data.EMAIL_FROM_ADDRESS) ctx.addIssue({ code: 'custom', path: ['EMAIL_FROM_ADDRESS'], message: 'EMAIL_FROM_ADDRESS is required when EMAIL_PROVIDER=mailersend' });
+    if (!appBaseUrl.value) ctx.addIssue({ code: 'custom', path: ['APP_BASE_URL'], message: 'APP_BASE_URL is required when EMAIL_PROVIDER=mailersend (verification links)' });
   }
   if (data.NODE_ENV === 'production' && ['log', 'memory'].includes(data.EMAIL_PROVIDER)) {
-    ctx.addIssue({ code: 'custom', path: ['EMAIL_PROVIDER'], message: 'EMAIL_PROVIDER must be brevo or disabled in production' });
+    ctx.addIssue({ code: 'custom', path: ['EMAIL_PROVIDER'], message: 'EMAIL_PROVIDER must be mailersend or disabled in production' });
   }
   if (data.NODE_ENV !== 'production') return;
   const origins = data.CORS_ORIGIN.split(',').map(o => o.trim());
