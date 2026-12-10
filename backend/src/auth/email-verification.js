@@ -102,7 +102,15 @@ async function startRegistration({ email, password, fullName }) {
      VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5))`,
     [email, passwordHash, fullName || null, hashOf(token), env.EMAIL_VERIFICATION_TTL_HOURS],
   );
-  await deliver(verificationMessage(email, token));
+  try {
+    await deliver(verificationMessage(email, token));
+  } catch (err) {
+    // The link never reached the mailbox: drop its row so failed sends do not use up the
+    // per-address limit (otherwise a later attempt would answer 202 without sending anything).
+    await pool.query('DELETE FROM email_verifications WHERE token_hash = $1', [hashOf(token)])
+      .catch(() => logger.warn('Could not remove an undelivered sign-up link', { event: 'email_verification_cleanup_failed' }));
+    throw err;
+  }
 }
 
 const invalidLink = () => new AppError('This verification link is invalid or has expired.', 400);

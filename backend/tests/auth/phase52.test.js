@@ -226,6 +226,22 @@ describe('MailerSend provider (fetch mocked; no email leaves the process)', () =
       { provider: 'mailersend', reason: 'provider_error', status: 502, codes: undefined },
     ]);
   });
+
+  test('a failed send leaves no pending link, so failures never turn into a silent 202', async () => {
+    const pending = async () => (await pool.query("SELECT count(*)::int n FROM email_verifications WHERE email = 'ms9@documind.test'")).rows[0].n;
+    fetchSpy.mockResolvedValue(new Response('{"message":"x #MS42225"}', { status: 422 }));
+    for (let i = 0; i < MAX_PENDING_PER_EMAIL + 1; i += 1) {
+      expect((await register({ email: 'ms9@documind.test', password: 'Password123!' })).status).toBe(503);
+    }
+    expect(await pending()).toBe(0);
+    expect(fetchSpy).toHaveBeenCalledTimes(MAX_PENDING_PER_EMAIL + 1); // every attempt really tried to send
+
+    fetchSpy.mockReset().mockResolvedValueOnce(accepted());
+    expect((await register({ email: 'ms9@documind.test', password: 'Password123!' })).status).toBe(202);
+    expect(await pending()).toBe(1);
+    const token = /verify-email#token=([A-Za-z0-9_-]{43})/.exec(JSON.parse(fetchSpy.mock.calls[0][1].body).text)[1];
+    expect((await verify(token)).status).toBe(200);
+  });
 });
 
 describe('email configuration validation', () => {
@@ -255,6 +271,16 @@ describe('email configuration validation', () => {
     expect(() => load({ ...ms, APP_BASE_URL: undefined })).toThrow('exit 1');
     expect(() => load({ EMAIL_PROVIDER: 'brevo' })).toThrow('exit 1');
     expect(() => load({ EMAIL_PROVIDER: 'resend' })).toThrow('exit 1');
+  });
+
+  test('blank lines (as copied from .env.example) mean unset, not invalid', () => {
+    const blank = load({ EMAIL_PROVIDER: '', MAILERSEND_API_KEY: '', EMAIL_FROM_ADDRESS: '', SHUTDOWN_TIMEOUT_MS: '' });
+    expect(blank).toMatchObject({ EMAIL_PROVIDER: 'memory', SHUTDOWN_TIMEOUT_MS: 20000 }); // test default; not 0
+    expect(blank.MAILERSEND_API_KEY).toBeUndefined();
+    expect(blank.EMAIL_FROM_ADDRESS).toBeUndefined();
+    expect(load({ SHUTDOWN_TIMEOUT_MS: '15000' }).SHUTDOWN_TIMEOUT_MS).toBe(15000);
+    expect(() => load({ ...ms, MAILERSEND_API_KEY: '' })).toThrow('exit 1'); // blank key with mailersend
+    expect(() => load({ EMAIL_PROVIDER: 'bogus' })).toThrow('exit 1');
   });
 
   test('sender name cannot break the From header', () => {

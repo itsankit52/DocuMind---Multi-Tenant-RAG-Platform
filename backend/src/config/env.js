@@ -13,6 +13,11 @@ const intVar = (def, min, max) => zod.string().prefault(def)
   .transform(Number)
   .pipe(zod.number().int().min(min).max(max));
 
+/** Optional string where a blank value (an empty line copied from .env.example) means unset. */
+const optionalVar = (schema) => zod.string().optional()
+  .transform(v => (v === undefined || v.trim() === '' ? undefined : v))
+  .pipe(schema.optional());
+
 const envSchema = zod.object({
   PORT: zod.string().transform(Number).prefault('3000'),
   NODE_ENV: zod.enum(['development', 'production', 'test']).default('development'),
@@ -54,9 +59,9 @@ const envSchema = zod.object({
   // Phase 5.2: transactional email (sign-up verification). Unset = by NODE_ENV: test → memory
   // (captured for tests), development → log (link written to the log), production → disabled
   // (password sign-up answers 503; Google sign-in keeps working). Rules: src/email/mailer.js
-  EMAIL_PROVIDER: zod.enum(['mailersend', 'log', 'memory', 'disabled']).optional(),
-  MAILERSEND_API_KEY: zod.string().optional(),
-  EMAIL_FROM_ADDRESS: zod.string().email().optional(),
+  EMAIL_PROVIDER: optionalVar(zod.enum(['mailersend', 'log', 'memory', 'disabled'])),
+  MAILERSEND_API_KEY: optionalVar(zod.string()),
+  EMAIL_FROM_ADDRESS: optionalVar(zod.string().email()),
   // Sender display name: no characters that could break the From header (MailerSend refuses < and >).
   EMAIL_FROM_NAME: zod.string().max(100).regex(/^[^<>"\r\n]*$/, 'EMAIL_FROM_NAME must not contain <, >, " or line breaks').default('DocuMind'),
   EMAIL_TIMEOUT_MS: intVar('10000', 1000, 60000),
@@ -172,7 +177,9 @@ const envSchema = zod.object({
   TRUST_PROXY: zod.string().regex(/^\d*$/, 'TRUST_PROXY must be a hop count').default('')
     .transform(v => (v === '' ? false : Number(v))),
   // Upper bound for graceful shutdown before the process force-exits (keep below Docker stop_grace_period)
-  SHUTDOWN_TIMEOUT_MS: zod.string().transform(Number).prefault('20000'),
+  // Blank (as in .env.example) means the default, not 0 (0 would skip graceful shutdown entirely).
+  SHUTDOWN_TIMEOUT_MS: zod.string().optional()
+    .transform(v => (v === undefined || v.trim() === '' ? 20000 : Number(v))),
 }).refine(data => data.CHUNK_OVERLAP < data.CHUNK_SIZE, {
   message: 'CHUNK_OVERLAP must be strictly less than CHUNK_SIZE',
   path: ['CHUNK_OVERLAP'],
