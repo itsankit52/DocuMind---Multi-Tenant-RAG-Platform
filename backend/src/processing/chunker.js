@@ -21,9 +21,35 @@ function createChunks(pages, options = {}) {
 
   const chunks = [];
   let currentChunkText = '';
-  let currentStartPage = null;
-  let currentEndPage = null;
   let chunkIndex = 0;
+
+  // Audit DOC-02: page attribution follows the characters actually in each chunk. `spans` lists
+  // where each page's text starts inside currentChunkText ([{ offset, page }], ascending), so
+  // the overlap carried into the next chunk keeps the page it came from.
+  let spans = [];
+  const pageAt = (offset) => {
+    let page = spans[0].page;
+    for (const s of spans) {
+      if (s.offset > offset) break;
+      page = s.page;
+    }
+    return page;
+  };
+  /** The spans covering currentChunkText from `from` on, re-based to start at 0. */
+  const spansFrom = (from) => spans
+    .filter((s, i) => i === spans.length - 1 || spans[i + 1].offset > from)
+    .map(s => ({ offset: Math.max(0, s.offset - from), page: s.page }));
+  /** [pageStart, pageEnd] of currentChunkText, measured on its first and last visible character. */
+  const currentRange = () => {
+    const lead = currentChunkText.length - currentChunkText.trimStart().length;
+    return [pageAt(lead), pageAt(currentChunkText.trimEnd().length - 1)];
+  };
+  const push = (content, pageStart, pageEnd) => {
+    if (chunks.length >= maxChunks) {
+      throw new Error(`Document exceeded maximum chunk limit of ${maxChunks} chunks.`);
+    }
+    chunks.push({ chunkIndex: chunkIndex++, content, pageStart, pageEnd, characterCount: content.length });
+  };
 
   // Flatten pages with page markers to track pageStart and pageEnd
   const segments = [];
@@ -44,98 +70,47 @@ function createChunks(pages, options = {}) {
   }
 
   // Iterate over segments to construct chunks
-  for (let sIdx = 0; sIdx < segments.length; sIdx++) {
-    const segment = segments[sIdx];
-    const segmentText = segment.text;
-    const pageNum = segment.pageNumber;
-
-    if (currentStartPage === null) {
-      currentStartPage = pageNum;
-    }
-    currentEndPage = pageNum;
-
+  for (const { text: segmentText, pageNumber: pageNum } of segments) {
     if (currentChunkText.length === 0) {
       // If a single segment is larger than chunkSize, sub-split it by sentences/words
       if (segmentText.length > chunkSize) {
-        const subParts = splitLargeText(segmentText, chunkSize, chunkOverlap);
-        for (const subPart of subParts) {
-          if (chunks.length >= maxChunks) {
-            throw new Error(`Document exceeded maximum chunk limit of ${maxChunks} chunks.`);
-          }
-          chunks.push({
-            chunkIndex: chunkIndex++,
-            content: subPart,
-            pageStart: pageNum,
-            pageEnd: pageNum,
-            characterCount: subPart.length,
-          });
-        }
-        currentChunkText = '';
-        currentStartPage = null;
-        currentEndPage = null;
+        for (const part of splitLargeText(segmentText, chunkSize, chunkOverlap)) push(part.text, pageNum, pageNum);
       } else {
         currentChunkText = segmentText;
+        spans = [{ offset: 0, page: pageNum }];
       }
+    } else if (currentChunkText.length + 2 + segmentText.length <= chunkSize) {
+      spans.push({ offset: currentChunkText.length + 2, page: pageNum });
+      currentChunkText += '\n\n' + segmentText;
     } else {
-      // Check if adding this segment fits within chunkSize
-      if (currentChunkText.length + 2 + segmentText.length <= chunkSize) {
-        currentChunkText += '\n\n' + segmentText;
-        currentEndPage = pageNum;
+      // Current chunk is full -> save it
+      push(currentChunkText, ...currentRange());
+
+      // The next chunk starts with the tail of this one (on the page that tail came from)
+      const overlapText = getOverlapText(currentChunkText, chunkOverlap);
+      if (overlapText) {
+        spans = spansFrom(currentChunkText.length - overlapText.length);
+        spans.push({ offset: overlapText.length + 2, page: pageNum });
+        currentChunkText = overlapText + '\n\n' + segmentText;
       } else {
-        // Current chunk is full -> save it
-        if (chunks.length >= maxChunks) {
-          throw new Error(`Document exceeded maximum chunk limit of ${maxChunks} chunks.`);
-        }
+        spans = [{ offset: 0, page: pageNum }];
+        currentChunkText = segmentText;
+      }
 
-        chunks.push({
-          chunkIndex: chunkIndex++,
-          content: currentChunkText,
-          pageStart: currentStartPage,
-          pageEnd: currentEndPage,
-          characterCount: currentChunkText.length,
-        });
-
-        // Compute overlap for next chunk
-        const overlapText = getOverlapText(currentChunkText, chunkOverlap);
-        currentChunkText = overlapText ? overlapText + '\n\n' + segmentText : segmentText;
-        currentStartPage = overlapText ? currentStartPage : pageNum;
-        currentEndPage = pageNum;
-
-        // If the newly formed chunk is still oversized, handle it
-        if (currentChunkText.length > chunkSize) {
-          const subParts = splitLargeText(currentChunkText, chunkSize, chunkOverlap);
-          for (let i = 0; i < subParts.length - 1; i++) {
-            if (chunks.length >= maxChunks) {
-              throw new Error(`Document exceeded maximum chunk limit of ${maxChunks} chunks.`);
-            }
-            chunks.push({
-              chunkIndex: chunkIndex++,
-              content: subParts[i],
-              pageStart: currentStartPage,
-              pageEnd: currentEndPage,
-              characterCount: subParts[i].length,
-            });
-          }
-          currentChunkText = subParts[subParts.length - 1];
-          currentStartPage = pageNum;
-        }
+      // If the newly formed chunk is still oversized, handle it
+      if (currentChunkText.length > chunkSize) {
+        const parts = splitLargeText(currentChunkText, chunkSize, chunkOverlap);
+        for (const part of parts.slice(0, -1)) push(part.text, pageAt(part.start), pageAt(part.end - 1));
+        const last = parts[parts.length - 1];
+        spans = spansFrom(last.start);
+        currentChunkText = last.text;
       }
     }
   }
 
   // Push final remaining chunk
-  if (currentChunkText.trim().length > 0) {
-    if (chunks.length >= maxChunks) {
-      throw new Error(`Document exceeded maximum chunk limit of ${maxChunks} chunks.`);
-    }
-    chunks.push({
-      chunkIndex: chunkIndex++,
-      content: currentChunkText.trim(),
-      pageStart: currentStartPage || 1,
-      pageEnd: currentEndPage || 1,
-      characterCount: currentChunkText.trim().length,
-    });
-  }
+  const finalText = currentChunkText.trim();
+  if (finalText.length > 0) push(finalText, ...currentRange());
 
   return chunks;
 }
@@ -157,15 +132,23 @@ function getOverlapText(text, overlapSize) {
 
 /**
  * Splits oversized continuous text into chunks with overlap.
+ * Returns [{ text, start, end }]: each trimmed part and where it lies in `text` (DOC-02).
  */
 function splitLargeText(text, chunkSize, chunkOverlap) {
   const parts = [];
+  const add = (from, to) => {
+    const raw = text.slice(from, to);
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return;
+    const start = from + (raw.length - raw.trimStart().length);
+    parts.push({ text: trimmed, start, end: start + trimmed.length });
+  };
   let start = 0;
 
   while (start < text.length) {
     let end = start + chunkSize;
     if (end >= text.length) {
-      parts.push(text.slice(start).trim());
+      add(start, text.length);
       break;
     }
 
@@ -178,10 +161,7 @@ function splitLargeText(text, chunkSize, chunkOverlap) {
       breakIdx = end;
     }
 
-    const chunk = text.slice(start, breakIdx).trim();
-    if (chunk.length > 0) {
-      parts.push(chunk);
-    }
+    add(start, breakIdx);
 
     start = breakIdx - chunkOverlap;
     if (start >= end) {
@@ -189,7 +169,7 @@ function splitLargeText(text, chunkSize, chunkOverlap) {
     }
   }
 
-  return parts.filter(p => p.length > 0);
+  return parts;
 }
 
 module.exports = {

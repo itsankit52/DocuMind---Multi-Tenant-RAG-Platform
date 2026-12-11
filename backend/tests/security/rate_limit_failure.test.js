@@ -142,7 +142,11 @@ describe.each(Object.keys(ENDPOINTS))('POST %s — fail-closed', (name) => {
     });
     expect(Date.now() - started).toBeLessThan(5000); // bounded: never hangs
     expect(service).not.toHaveBeenCalled();
-    const [entry, ...more] = limiterEntries(entries);
+    // The general per-user limiter (audit BE-09) runs first and counts in memory; exactly one
+    // fail-closed rejection follows.
+    const all_ = limiterEntries(entries);
+    expect(all_.filter(e => !e.failClosed).every(e => e.memoryFallback === true)).toBe(true);
+    const [entry, ...more] = all_.filter(e => e.failClosed);
     expect(more).toEqual([]);
     expect(entry).toMatchObject({
       level: 'error', message: 'Rate limiter error; request rejected (fail-closed)', failClosed: true,
@@ -282,8 +286,11 @@ describe('configuration', () => {
     }
     // auth.controller.js: login (per IP), login-account (per email), register, refresh; plus
     // googleRateLimiter and the organization / invitation limiters; Phase 5.2: verify-email and
-    // document ingest (upload + reprocess)
-    expect(limiters).toBe(14);
+    // document ingest (upload + reprocess); audit SEC-04 (password.controller.js): reset request
+    // per IP and per address, reset confirm, password change
+    // audit BE-09: the general per-user limiter (middleware/user-rate-limit.js);
+    // audit SEC-12: the per-user password re-check limiter (same file)
+    expect(limiters).toBe(20);
     expect(optIns.sort()).toEqual(['invitation.controller.js:acceptRateLimiter', 'invitation.controller.js:previewRateLimiter']);
   });
 });

@@ -18,13 +18,13 @@ function latestVerificationToken(email) {
   return null;
 }
 
-/** Register and verify; resolves to the verify-email response. */
+/** Register, then use the emailed link to choose `password`; resolves to the verify-email response. */
 async function registerAndVerify(app, { email, password, fullName }) {
-  const reg = await supertest(app).post('/api/auth/register').send({ email, password, fullName });
+  const reg = await supertest(app).post('/api/auth/register').send({ email, fullName });
   if (reg.status !== 202) throw new Error(`register answered ${reg.status}`);
   const token = latestVerificationToken(email);
   if (!token) throw new Error('no verification email captured');
-  return supertest(app).post('/api/auth/verify-email').send({ token });
+  return supertest(app).post('/api/auth/verify-email').send({ token, password });
 }
 
 module.exports = { latestVerificationToken, registerAndVerify };

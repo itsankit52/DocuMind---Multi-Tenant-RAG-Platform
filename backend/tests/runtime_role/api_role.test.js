@@ -118,8 +118,13 @@ function checkApiUrl(raw) {
 
   test('4. global tables: only the needed operations', async () => {
     expect(await codeOf(api.pool.query('SELECT id FROM users LIMIT 1'))).toBe('ok');
-    for (const sql of ['DELETE FROM users', 'UPDATE users SET full_name = full_name', 'DELETE FROM organizations',
-      'DELETE FROM memberships', 'TRUNCATE memberships', 'SELECT 1 FROM oauth_accounts', 'SELECT 1 FROM schema_migrations',
+    // Google sign-in runs as the API login since migration 022 (no DELETE)
+    expect(await codeOf(api.pool.query('SELECT 1 FROM oauth_accounts LIMIT 1'))).toBe('ok');
+    // /health/ready schema check (audit INF-02): migration file names only
+    expect(await codeOf(api.pool.query('SELECT filename FROM schema_migrations LIMIT 1'))).toBe('ok');
+    // Profile and password columns are writable since migrations 022/024; identity columns are not.
+    for (const sql of ['DELETE FROM users', 'UPDATE users SET email = email', 'UPDATE users SET status = status', 'DELETE FROM organizations',
+      'DELETE FROM memberships', 'TRUNCATE memberships', 'DELETE FROM oauth_accounts', 'SELECT checksum FROM schema_migrations', 'DELETE FROM schema_migrations',
       'DELETE FROM outbox_events', 'INSERT INTO outbox_events DEFAULT VALUES', 'CREATE TABLE api_probe (x int)']) {
       expect([sql, await codeOf(api.pool.query(sql))]).toEqual([sql, '42501']);
     }
@@ -150,9 +155,11 @@ function checkApiUrl(raw) {
       inv: (await c.query('SELECT count(*)::int AS n FROM organization_invitations WHERE organization_id = $1', [orgB.orgId])).rows[0].n,
       audit: (await c.query('SELECT count(*)::int AS n FROM audit_logs WHERE organization_id = $1', [orgB.orgId])).rows[0].n,
       upd: (await c.query("UPDATE organization_invitations SET status = 'revoked' WHERE organization_id = $1", [orgB.orgId])).rowCount,
-      del: (await c.query('DELETE FROM audit_logs WHERE organization_id = $1', [orgB.orgId])).rowCount,
     }));
-    expect(r).toEqual({ inv: 0, audit: 0, upd: 0, del: 0 });
+    expect(r).toEqual({ inv: 0, audit: 0, upd: 0 });
+    // Audit CI-01: since migration 016 the audit trail cannot be deleted at all as documind_app
+    await expect(api.withTenantTransaction(orgA.orgId, c => c.query('DELETE FROM audit_logs WHERE organization_id = $1', [orgB.orgId])))
+      .rejects.toMatchObject({ code: '42501' });
     await expect(api.withTenantTransaction(orgA.orgId, c => c.query(
       "INSERT INTO audit_logs (organization_id, actor_id, action) VALUES ($1, $2, 'CROSS')", [orgB.orgId, orgA.users.admin.id])))
       .rejects.toMatchObject({ code: '42501' });
@@ -185,9 +192,12 @@ function checkApiUrl(raw) {
     const created = await as(orgA.users.admin.token).post('/api/organizations').send({ name: 'Api Created', slug: 'api-created' });
     expect(created.status).toBe(201);
     const newOrgId = created.body.data.org.id;
-    // member management (MEMBER_ADD via the fire-and-forget audit path → own tenant transaction)
-    const added = await as(orgA.users.admin.token).post(`/api/organizations/${orgA.orgId}/members`).send({ email: 'api-b_admin@documind.test', role: 'viewer' });
-    expect(added.status).toBeLessThan(300);
+    // member management: the endpoint changes an existing member's role (new members join by
+    // invitation); a user of another organization gets the same 404 as an unknown address
+    const changed = await as(orgA.users.admin.token).post(`/api/organizations/${orgA.orgId}/members`).send({ email: 'api-a_member@documind.test', role: 'viewer' });
+    expect(changed.status).toBe(200);
+    const outsider = await as(orgA.users.admin.token).post(`/api/organizations/${orgA.orgId}/members`).send({ email: 'api-b_admin@documind.test', role: 'viewer' });
+    expect(outsider.status).toBe(404);
     expect((await as(orgA.users.admin.token).get(`/api/organizations/${orgA.orgId}/members`)).status).toBe(200);
     // invitation create → preview → accept, as documind_api end to end
     const invitee = await helpers.createUser('api-invitee-a@documind.test');
@@ -199,10 +209,10 @@ function checkApiUrl(raw) {
 
     const audits = (await adminPool.query(
       'SELECT organization_id, action FROM audit_logs WHERE action = ANY($1) ORDER BY created_at',
-      [['ORG_CREATE', 'MEMBER_ADD', 'INVITATION_CREATE', 'INVITATION_ACCEPT']])).rows;
+      [['ORG_CREATE', 'MEMBER_ROLE_CHANGE', 'INVITATION_CREATE', 'INVITATION_ACCEPT']])).rows;
     expect(audits).toEqual(expect.arrayContaining([
       { organization_id: newOrgId, action: 'ORG_CREATE' },
-      { organization_id: orgA.orgId, action: 'MEMBER_ADD' },
+      { organization_id: orgA.orgId, action: 'MEMBER_ROLE_CHANGE' },
       { organization_id: orgA.orgId, action: 'INVITATION_CREATE' },
       { organization_id: orgA.orgId, action: 'INVITATION_ACCEPT' },
     ]));

@@ -26,7 +26,8 @@ const citationRepo = require('../repositories/citation.repository');
 const auditRepo = require('../repositories/audit.repository');
 const ragService = require('../rag/rag.service');
 const retrievalService = require('../rag/retrieval.service');
-const AppError = require('../utils/AppError');
+const AppError = require('../utils/AppError');
+const usageGuard = require('../ai/usage-guard');
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 // Maximum number of prior turns to include in the LLM context window.
@@ -38,7 +39,8 @@ const MAX_CONVERSATION_MESSAGES = parseInt(env.MAX_CONVERSATION_MESSAGES || '10'
 // Override with MAX_CONVERSATION_CONTEXT_CHARS env var.
 const MAX_CONVERSATION_CONTEXT_CHARS = parseInt(env.MAX_CONVERSATION_CONTEXT_CHARS || '4000', 10);
 // Delimiters the prompt uses around history and document sources (see context.service.js).
-const PROMPT_MARKER_RE = /\[\s*(END OF PRIOR CONVERSATION HISTORY|PRIOR CONVERSATION HISTORY|END OF SOURCE|DOCUMENT SOURCE)[^\]]*\]/gi;
+// One rule for every untrusted text in the prompt (audit RAG-06)
+const { neutralizePromptMarkers } = require('../rag/context.service');
 
 // Maximum length of a user question.
 const CHAT_MAX_QUESTION_LENGTH = parseInt(
@@ -102,6 +104,7 @@ class ChatService {
             client,
             conversationId,
             idempotencyKey,
+            userId,
           );
         }
 
@@ -118,12 +121,13 @@ class ChatService {
           const messages = await messageRepo.getConversationMessages(
             client,
             conversationId,
+            { userId },
           );
           // Find assistant message that immediately follows the existing user message
           const userIdx = messages.findIndex(m => m.id === existingUserMsg.id);
           const assistantMsg = userIdx >= 0 ? messages[userIdx + 1] : null;
           const citations = assistantMsg
-            ? await citationRepo.getCitationsByMessageId(client, assistantMsg.id)
+            ? await citationRepo.getCitationsByMessageId(client, assistantMsg.id, userId)
             : [];
           return { assistantMessage: assistantMsg, citations };
         },
@@ -144,6 +148,7 @@ class ChatService {
       async (client) => {
         return messageRepo.getConversationMessages(client, conversationId, {
           limit: MAX_CONVERSATION_MESSAGES,
+          userId,
         });
       },
     );
@@ -201,6 +206,7 @@ class ChatService {
         },
       }).catch(e => console.warn('[Audit] CHAT_GENERATION_FAILED log failed:', e.message));
 
+      if (usageGuard.isQuotaError(ragErr)) throw usageGuard.quotaError(); // audit RAG-07
       throw new AppError(
         ragErr.isOperational
           ? ragErr.message
@@ -223,13 +229,15 @@ class ChatService {
           metadata: {
             chunksRetrieved: ragResult.retrieval?.returnedChunks ?? 0,
             topK: ragResult.retrieval?.topK ?? 0,
+            replyTo: userMessage.id, // which question this answers (history, RAG-05)
           },
         });
 
         const persistedCitations = await citationRepo.createCitations(client, {
           messageId: aMsg.id,
           organizationId,
-          sources: ragResult.sources || [],
+          // Audit RAG-01: an answer saying the documents do not contain it cites nothing
+          sources: ragService.isNoAnswer(ragResult.answer) ? [] : (ragResult.sources || []),
         });
 
         await convRepo.touchConversation(client, conversationId);
@@ -293,6 +301,17 @@ class ChatService {
       return '';
     }
 
+    // Audit RAG-05: a question whose turn failed or was stopped has no answer. It is left out, so
+    // a retried question is not in the prompt twice. Answered = named by an answer's replyTo;
+    // older answers without replyTo answer the question directly before them.
+    const answered = new Set();
+    historyMessages.forEach((m, i) => {
+      if (m.role !== 'assistant') return;
+      const replyTo = m.metadata && m.metadata.replyTo;
+      if (replyTo) answered.add(replyTo);
+      else if (i > 0 && historyMessages[i - 1].role === 'user') answered.add(historyMessages[i - 1].id);
+    });
+
     const lines = [];
     let totalChars = 0;
 
@@ -301,11 +320,16 @@ class ChatService {
     // they must not be able to forge the history/source delimiters.
     for (let i = historyMessages.length - 1; i >= 0; i -= 1) {
       const msg = historyMessages[i];
+      if (msg.role === 'user' && !answered.has(msg.id)) continue;
       const label = msg.role === 'user' ? 'User' : 'Assistant';
-      const line = `${label}: ${String(msg.content || '').replace(PROMPT_MARKER_RE, '[marker removed]')}`;
+      let line = `${label}: ${neutralizePromptMarkers(msg.content)}`;
 
       if (totalChars + line.length > MAX_CONVERSATION_CONTEXT_CHARS) {
-        break; // Hard stop — don't overflow context
+        // Audit RAG-08: the newest turn alone over budget (a long answer) is shortened, not
+        // dropped with all history; older turns stop at the budget.
+        if (lines.length > 0) break; // Hard stop — don't overflow context
+        // Half the budget, so the question it answers usually still fits.
+        line = `${line.slice(0, Math.floor(MAX_CONVERSATION_CONTEXT_CHARS / 2))}…`;
       }
 
       lines.unshift(line);

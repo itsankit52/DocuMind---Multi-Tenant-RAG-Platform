@@ -33,13 +33,24 @@ const API_LIMIT_SETTINGS = [
   ['idle_in_transaction_session_timeout', 'DB_API_IDLE_TX_TIMEOUT_MS'],
 ];
 
+// PostgreSQL stores these timeouts as a 32-bit millisecond count.
+const MAX_TIMEOUT_MS = 2147483647;
+
 /**
- * The SET LOCAL statements for a tenant transaction in this process. The worker gets none: its
- * job transaction deliberately stays open across downloads, embedding and Qdrant calls (the row
- * lock is the liveness signal for stale-job recovery).
+ * The SET LOCAL statements for a tenant transaction in this process.
+ *
+ * The worker's job transaction deliberately stays open across downloads, embedding and Qdrant
+ * calls (the row lock is the liveness signal for stale-job recovery), so it gets no statement or
+ * lock limit. Audit DOC-04: it does get an explicit idle-in-transaction limit of
+ * JOB_LOCK_TIMEOUT_MINUTES, so a server default (e.g. a managed provider's) can no longer end a
+ * long embedding run, and a hung worker still cannot hold the job open forever.
  */
 function transactionLimitStatements(processRole, config) {
-  if (processRole === 'worker') return [];
+  if (processRole === 'worker') {
+    const minutes = config.JOB_LOCK_TIMEOUT_MINUTES;
+    if (!Number.isSafeInteger(minutes) || minutes <= 0) return [];
+    return [`SET LOCAL idle_in_transaction_session_timeout = ${Math.min(minutes * 60000, MAX_TIMEOUT_MS)}`];
+  }
   const statements = [];
   for (const [setting, key] of API_LIMIT_SETTINGS) {
     const ms = config[key];
@@ -83,7 +94,7 @@ async function withTenantTransaction(tenantId, callback) {
     return result;
   } catch (error) {
     safe(() => metrics.dbTransactionErrors.inc());
-    await client.query('ROLLBACK');
+    await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
     throw error;
   } finally {
     client.release();

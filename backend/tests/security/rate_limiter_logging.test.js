@@ -121,7 +121,9 @@ describe('rate limiter failure logging (structured, redacted)', () => {
     });
     expect(entries[0].error.message).toMatch(messagePattern); // still useful for debugging
     expect(entries[0].error.message).toContain('redis://***:***@');
-    expect(Object.keys(entries[0].error).sort()).toEqual(['code', 'message', 'type']); // no options/url/password
+    // no options/url/password; optional frames = stack locations only (audit INF-07)
+    expect(Object.keys(entries[0].error).filter(k => k !== 'frames').sort()).toEqual(['code', 'message', 'type']);
+    expect((entries[0].error.frames || []).every(f => f.startsWith('at '))).toBe(true);
     expect(entries[0]).not.toHaveProperty('key');
     expect(JSON.stringify(entries[0])).not.toContain('?token');
     expectNoSecrets(ctx.lines);

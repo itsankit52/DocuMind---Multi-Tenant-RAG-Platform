@@ -115,17 +115,21 @@ function tokenMatches(header, token) {
  * Protection: METRICS_TOKEN set -> Bearer token required; otherwise only loopback /
  * private-network clients (the socket address, not X-Forwarded-For) may scrape.
  */
+/** Shared by the API and the worker /metrics endpoints (audit INF-10: the worker lacked the header check). */
+function metricsAllowed(req) {
+  const proxied = ['x-forwarded-for', 'forwarded', 'x-real-ip'].some(h => req.headers[h] !== undefined);
+  return env.METRICS_TOKEN
+    ? tokenMatches(req.headers.authorization, env.METRICS_TOKEN)
+    : !proxied && isPrivateAddress(req.socket && req.socket.remoteAddress);
+}
+
 async function metricsHandler(req, res) {
   if (!env.METRICS_ENABLED) return res.status(404).json({ status: 'fail', message: 'Not found' });
 
   // Without a token, only a direct private-network client may scrape. A request relayed by a
   // reverse proxy (Render, Nginx...) also arrives from a private address, but carries forwarding
   // headers: those are internet clients and are refused.
-  const proxied = ['x-forwarded-for', 'forwarded', 'x-real-ip'].some(h => req.headers[h] !== undefined);
-  const allowed = env.METRICS_TOKEN
-    ? tokenMatches(req.headers.authorization, env.METRICS_TOKEN)
-    : !proxied && isPrivateAddress(req.socket && req.socket.remoteAddress);
-  if (!allowed) return res.status(403).json({ status: 'fail', message: 'Forbidden' });
+  if (!metricsAllowed(req)) return res.status(403).json({ status: 'fail', message: 'Forbidden' });
 
   try {
     const body = await register.metrics();
@@ -142,6 +146,7 @@ module.exports = {
   tagRoute,
   httpMetrics,
   metricsHandler,
+  metricsAllowed,
   routeLabel,
   isPrivateAddress,
   tokenMatches,

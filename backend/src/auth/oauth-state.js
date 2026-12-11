@@ -50,6 +50,31 @@ async function consumeState(state) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+/**
+ * Audit BE-02: one-time ticket that carries a password-confirmed "link Google" request from the
+ * account page's XHR to a top-level navigation on the API's own site, where the binding cookie
+ * can be set (a cookie set on a cross-site XHR response is dropped by the browser). Stored as
+ * sha256(ticket) → { userId } for LINK_TICKET_TTL_SECONDS, consumed with GETDEL.
+ */
+const LINK_TICKET_TTL_SECONDS = 120;
+const LINK_TICKET_PREFIX = 'oauth:google:link-ticket:';
+
+async function saveLinkTicket(ticket, userId) {
+  const client = await readyClient();
+  await withTimeout(client.set(LINK_TICKET_PREFIX + sha256(ticket), JSON.stringify({ userId }), { EX: LINK_TICKET_TTL_SECONDS, NX: true }));
+}
+
+/** { userId } for a valid unused ticket, else null. Used at most once. */
+async function consumeLinkTicket(ticket) {
+  const client = await readyClient();
+  const raw = await withTimeout(client.getDel(LINK_TICKET_PREFIX + sha256(ticket)));
+  if (!raw) return null;
+  try {
+    const record = JSON.parse(raw);
+    return record && typeof record.userId === 'string' ? record : null;
+  } catch { return null; }
+}
+
 function matchesBinding(record, binding) {
   if (!record || typeof binding !== 'string' || binding.length === 0) return false;
   const a = Buffer.from(record.bindingHash || '', 'hex');
@@ -57,4 +82,7 @@ function matchesBinding(record, binding) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-module.exports = { saveState, consumeState, matchesBinding, STATE_TTL_SECONDS, PREFIX, sha256 };
+module.exports = {
+  saveState, consumeState, matchesBinding, saveLinkTicket, consumeLinkTicket,
+  STATE_TTL_SECONDS, PREFIX, LINK_TICKET_TTL_SECONDS, LINK_TICKET_PREFIX, sha256,
+};

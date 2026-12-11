@@ -1,0 +1,81 @@
+# Uptime alert (audit INF-07). Free: runs on GitHub's schedule, alerts through a GitHub issue
+# (GitHub emails watchers of the repository when an issue is opened or commented).
+#
+# Every 3 hours it reads the API's /health/ready. Anything but "ready" opens an issue labelled
+# "uptime" (or comments on the open one); the next healthy run closes it. "degraded" counts:
+# it includes worker_backlog, which goes down when the worker on your PC is off and uploads wait
+# (migration 026).
+#
+# Cost: each run wakes the free Render service and the Neon database for a few minutes
+# (8 times a day). Change the cron to check more or less often. Scheduled workflows run on the
+# default branch only. Override the URL with the repository variable UPTIME_API_URL.
+name: Uptime
+
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: uptime
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      API_URL: ${{ vars.UPTIME_API_URL || 'https://documind-api-lkeg.onrender.com' }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Read /health/ready (allows for a free-plan cold start)
+        id: health
+        run: |
+          code=000
+          for attempt in 1 2 3; do
+            code=$(curl -s -o body.json -w '%{http_code}' --max-time 90 "$API_URL/health/ready" || true)
+            if [ "$code" = 200 ] || [ "$code" = 503 ]; then break; fi
+            sleep 20
+          done
+          status=$(jq -r '.status // "unreachable"' body.json 2>/dev/null || echo unreachable)
+          down=$(jq -r '[(.checks // {}) | to_entries[] | select(.value.status == "down") | .key] | join(", ")' body.json 2>/dev/null || true)
+          echo "HTTP $code, status $status, down: ${down:-none}"
+          {
+            echo "code=$code"
+            echo "status=$status"
+            echo "down=${down:-none}"
+            if [ "$status" = ready ]; then echo "ok=true"; else echo "ok=false"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the alert issue
+        if: steps.health.outputs.ok != 'true'
+        env:
+          CODE: ${{ steps.health.outputs.code }}
+          STATUS: ${{ steps.health.outputs.status }}
+          DOWN: ${{ steps.health.outputs.down }}
+        run: |
+          gh label create uptime --color B60205 --description "Automated uptime alert" 2>/dev/null || true
+          msg="$(date -u '+%Y-%m-%d %H:%M UTC'): /health/ready answered HTTP ${CODE}, status **${STATUS}**. Checks down: ${DOWN}.
+
+          - worker_backlog down: the document worker is not consuming jobs (is the PC / container running?).
+          - cloudflare_ai down: Workers AI token, model or daily quota.
+          - HTTP 000 / unreachable: the API did not answer within 90 s three times."
+          num=$(gh issue list --label uptime --state open --json number --jq '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "$msg"
+          else
+            gh issue create --title "DocuMind is not healthy" --label uptime --body "$msg"
+          fi
+
+      - name: Close the alert issue when healthy again
+        if: steps.health.outputs.ok == 'true'
+        run: |
+          num=$(gh issue list --label uptime --state open --json number --jq '.[0].number')
+          if [ -n "$num" ]; then
+            gh issue close "$num" --comment "Healthy again at $(date -u '+%Y-%m-%d %H:%M UTC')."
+          fi

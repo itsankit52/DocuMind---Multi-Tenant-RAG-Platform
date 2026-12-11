@@ -7,7 +7,6 @@ const qdrantService = require('../vector/qdrant.service');
 const docRepo = require('../repositories/document.repository');
 const jobRepo = require('../repositories/job.repository');
 const chunkRepo = require('../repositories/chunk.repository');
-const auditRepo = require('../repositories/audit.repository');
 const { extractPdfText } = require('../processing/extractors/pdf.extractor');
 const { extractDocxText } = require('../processing/extractors/docx.extractor');
 const { normalizePages, normalizeText } = require('../processing/normalizer');
@@ -18,6 +17,7 @@ const { metrics, safe, secondsSince } = require('../observability/metrics');
 const jobPerf = require('../observability/job-perf');
 const { timed } = jobPerf;
 const { isClaimable, claimForDelivery } = require('./job-claim');
+const { retryDelayFor, msUntilQuotaReset, isPermanentError, recordPermanentFailure } = require('./job-failure');
 
 /** Metrics only — never throws. Also sets the outcome on the per-job performance summary. */
 const recordJob = (outcome, start) => safe(() => {
@@ -27,12 +27,20 @@ const recordJob = (outcome, start) => safe(() => {
 });
 /** One structured performance line per handled delivery (numbers and stage names only). */
 const logPerformance = summary => logger.info('worker.job.performance', summary);
+/** A message that can never be processed: log it, dead-letter it with `reason`, ack. */
+async function rejectInvalid(payload, ack, reason, ...log) {
+  console.error(...log);
+  await rabbitmqService.publishDeadLetter(payload, reason);
+  recordJob('invalid');
+  return ack();
+}
 const recordStage = (stage, start) => safe(() => metrics.processingStageDuration.observe({ stage }, secondsSince(start)));
 
 // Carried on retried deliveries: how many times the job lookup has failed (database errors).
 const LOOKUP_ATTEMPTS_HEADER = 'x-documind-lookup-attempts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const JOB_NOT_FOUND = 'Job record not found in PostgreSQL';
 
 /** Thrown inside the processing transaction when this worker no longer owns the job. */
@@ -48,9 +56,7 @@ class DocumentProcessor {
     this.workerId = workerId;
   }
 
-  /**
-   * Helper to convert a readable stream into a Buffer.
-   */
+  /** Helper to convert a readable stream into a Buffer. */
   async streamToBuffer(stream) {
     return new Promise((resolve, reject) => {
       const chunks = [];
@@ -58,6 +64,23 @@ class DocumentProcessor {
       stream.on('end', () => resolve(Buffer.concat(chunks)));
       stream.on('error', (err) => reject(err));
     });
+  }
+
+  /**
+   * Audit DOC-01: the committed chunk ids of a document that is (still, after the failed run
+   * rolled back) 'ready' and whose every chunk has its vector in Qdrant (point id = chunk id);
+   * otherwise null.
+   */
+  async intactReadyChunkIds(organizationId, documentId) {
+    const chunkIds = await withTenantTransaction(organizationId, async (client) => {
+      const { rows: [doc] } = await client.query(
+        'SELECT status FROM documents WHERE id = $1 AND deleted_at IS NULL', [documentId]);
+      if (!doc || doc.status !== 'ready') return null;
+      const { rows } = await client.query('SELECT id FROM document_chunks WHERE document_id = $1', [documentId]);
+      return rows.map(r => r.id);
+    });
+    if (!chunkIds || chunkIds.length === 0) return null;
+    return (await qdrantService.countExistingPoints(env.QDRANT_COLLECTION, chunkIds)) === chunkIds.length ? chunkIds : null;
   }
 
   /**
@@ -69,7 +92,10 @@ class DocumentProcessor {
   async processJob(payload, controls) {
     // Every log line emitted while handling this message carries its jobId.
     const jobId = payload && typeof payload.jobId === 'string' && UUID_RE.test(payload.jobId) ? payload.jobId : null;
-    return logger.runWithContext({ jobId: payload && payload.jobId }, () => jobPerf.runJob(
+    // Audit WRK-04: the request that queued the job (validated like an incoming X-Request-Id)
+    const requestId = payload && typeof payload.requestId === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(payload.requestId)
+      ? payload.requestId : undefined;
+    return logger.runWithContext({ jobId: payload && payload.jobId, ...(requestId ? { requestId } : {}) }, () => jobPerf.runJob(
       { jobId }, () => this._processJob(payload, controls), { onSummary: logPerformance },
     ));
   }
@@ -79,10 +105,13 @@ class DocumentProcessor {
     const { jobId, documentId, organizationId: queueOrgId } = payload;
 
     if (!jobId || !documentId) {
-      console.error('❌ Permanent Failure: Job message missing required fields:', payload);
-      await rabbitmqService.publishDeadLetter(payload, 'Invalid job payload: missing jobId or documentId');
-      recordJob('invalid');
-      return ack();
+      return rejectInvalid(payload, ack, 'Invalid job payload: missing jobId or documentId', '❌ Permanent Failure: Job message missing required fields:', payload);
+    }
+
+    // Audit WRK-04: every producer sends version 1 (messages without a version predate it). A
+    // message from a newer producer is not guessed at: it is dead-lettered with a clear reason.
+    if (payload.version !== undefined && payload.version !== 1) {
+      return rejectInvalid(payload, ack, 'Unsupported job payload version', `❌ Permanent Failure: Job ${jobId} message has unsupported payload version.`);
     }
 
     // Step 1: Look up the job INSIDE the tenant named by the message (Phase 3.4 / F2). The message's
@@ -90,10 +119,7 @@ class DocumentProcessor {
     // organization, so a missing, malformed or mismatched organizationId is "job not found" and
     // is dead-lettered. Every producer (upload, reprocess, recovery) sets it from the job row.
     if (typeof queueOrgId !== 'string' || !UUID_RE.test(queueOrgId)) {
-      console.error(`❌ Permanent Failure: Job ${jobId} message has no valid organizationId; treated as not found.`);
-      await rabbitmqService.publishDeadLetter(payload, JOB_NOT_FOUND);
-      recordJob('invalid');
-      return ack();
+      return rejectInvalid(payload, ack, JOB_NOT_FOUND, `❌ Permanent Failure: Job ${jobId} message has no valid organizationId; treated as not found.`);
     }
     const claimedOrgId = queueOrgId.toLowerCase();
 
@@ -132,19 +158,13 @@ class DocumentProcessor {
     // Defence in depth: RLS already hides other organizations' jobs; a row that does not match
     // the claimed organization is still never processed.
     if (!job || job.organization_id !== claimedOrgId) {
-      console.error(`❌ Permanent Failure: Job ${jobId} not found in database for the message's organization.`);
-      await rabbitmqService.publishDeadLetter(payload, JOB_NOT_FOUND);
-      recordJob('invalid');
-      return ack();
+      return rejectInvalid(payload, ack, JOB_NOT_FOUND, `❌ Permanent Failure: Job ${jobId} not found in database for the message's organization.`);
     }
 
     // The message must describe the job it names; never trust a queue-supplied documentId
     // that does not belong to the job row.
     if (job.document_id !== documentId) {
-      console.error(`❌ Permanent Failure: Job ${jobId} does not belong to document ${documentId}.`);
-      await rabbitmqService.publishDeadLetter(payload, 'Job/document mismatch');
-      recordJob('invalid');
-      return ack();
+      return rejectInvalid(payload, ack, 'Job/document mismatch', `❌ Permanent Failure: Job ${jobId} does not belong to document ${documentId}.`);
     }
 
     // Authoritative tenant derivation from trusted DB record
@@ -179,6 +199,7 @@ class DocumentProcessor {
     // Step 3: Run processing pipeline under tenant context with RLS
     const jobStart = process.hrtime.bigint();
     safe(() => metrics.processingInProgress.inc());
+    let staleVectorsKeep = null; // DOC-05: on a reprocess, the new chunk ids to keep after commit
     try {
       await timed('processingTransaction', () => withTenantTransaction(trustedOrgId, async (client) => {
         // Hold the job row for the whole run (released at commit/rollback, or when this process
@@ -289,8 +310,8 @@ class DocumentProcessor {
         // discarded on rollback), so they cost two round trips and changed nothing observable.
         console.log(`[${this.workerId}] [Embedding] Starting embedding generation for ${insertedChunks.length} chunks (Doc ${documentId})...`);
 
-        // Chunks were re-inserted with fresh IDs: drop this document's previous vectors so a
-        // reprocess/retry never leaves stale points competing for top-k slots.
+        // Chunks were re-inserted with fresh IDs: this document's previous vectors must go so a
+        // retry never leaves stale points competing for top-k slots.
         const deleteOldVectors = () => qdrantService.deleteByDocument({
           organizationId: trustedOrgId,
           documentId,
@@ -299,8 +320,11 @@ class DocumentProcessor {
         // P2-1: when the document had NO committed chunks (first upload, or a retry after a rolled-back
         // attempt), any vectors it has are orphans no query can use (retrieval keeps only hits whose
         // chunk row exists), so they are deleted while the embeddings are generated. A reprocess of a
-        // document with live chunks keeps the sequential order, so its searchable vectors are not
-        // removed any earlier than before. Either way every delete completes before the first upsert.
+        // document with live chunks (audit DOC-05) deletes NOTHING before commit: the new vectors are
+        // added next to the old ones, and only after the new chunk rows are committed are the stale
+        // vectors removed. A crash or failure before commit leaves the old chunks AND their vectors,
+        // so the document stays searchable; the new points are orphans retrieval ignores (it keeps
+        // only hits whose chunk row exists) and are removed by the failure path or the next run.
         let earlyDelete = null;
         if (replacedChunks === 0) {
           jobPerf.startStage('qdrantDelete');
@@ -332,7 +356,6 @@ class DocumentProcessor {
         stageStart = process.hrtime.bigint();
 
         if (earlyDelete) await earlyDelete; // a failed delete fails the attempt, as before
-        else await timed('qdrantDelete', deleteOldVectors);
 
         const points = insertedChunks.map((chunk, idx) => ({
           id: chunk.id, // Deterministic point ID = chunk UUID
@@ -389,7 +412,19 @@ class DocumentProcessor {
           throw new Error(`Document ${documentId} not found or has been deleted.`);
         }
         jobPerf.endStage('finalUpdate');
+        if (replacedChunks > 0) staleVectorsKeep = insertedChunks.map(c => c.id);
       }));
+
+      // DOC-05: committed — now remove the previous run's vectors. A failure here does not fail the
+      // job: stale points have no chunk row, so retrieval drops them; the next run removes them.
+      if (staleVectorsKeep) {
+        await timed('qdrantDelete', () => qdrantService.deleteByDocument({
+          organizationId: trustedOrgId,
+          documentId,
+          collectionName: env.QDRANT_COLLECTION,
+          exceptIds: staleVectorsKeep,
+        })).catch(err => logger.warn('worker.stale_vectors.cleanup_failed', { error: err }));
+      }
 
       console.log(`✅ [${this.workerId}] Job ${jobId} COMPLETED successfully for Doc ${documentId}`);
       recordJob('completed', jobStart);
@@ -405,26 +440,23 @@ class DocumentProcessor {
       }
       console.error(`⚠️ [${this.workerId}] Processing error on Job ${jobId} (Attempt ${currentAttempt}/${maxAttempts}):`, procErr.message);
 
-      // Check whether error is permanent or retryable. Provider errors flagged permanent
-      // (bad credentials, daily allocation exhausted, unknown model, oversized input) and an
-      // incompatible vector collection cannot be fixed by a retry: fail fast to the DLQ.
-      const isPermanent =
-        procErr.permanent === true ||
-        procErr.message.includes('not found') ||
-        procErr.message.includes('Unsupported document') ||
-        procErr.message.includes('no extractable text') ||
-        procErr.message.includes('exceeded maximum allowed limit') ||
-        procErr.message.includes('exceeded maximum chunk limit'); // same input → same result
+      // Check whether error is permanent or retryable (job-failure.js isPermanentError).
+      const isPermanent = isPermanentError(procErr);
 
-      if (!isPermanent && currentAttempt < maxAttempts) {
-        // Transient error -> retry with exponential backoff
-        const retryDelayMs = Math.min(60000, 2000 * Math.pow(2, currentAttempt - 1));
-        console.log(`🔄 Retrying Job ${jobId} in ${retryDelayMs}ms...`);
+      // Audit DOC-03: the provider's daily allocation (Cloudflare 3036) resets at 00:00 UTC, so
+      // a quota error is deferred until just after the reset instead of failing the document.
+      // It still uses one of the job's attempts, so a document can never wait forever.
+      const quotaDeferred = procErr.kind === 'quota' && currentAttempt < maxAttempts;
+
+      if ((!isPermanent || quotaDeferred) && currentAttempt < maxAttempts) {
+        const retryDelayMs = quotaDeferred ? msUntilQuotaReset() : retryDelayFor(currentAttempt);
+        console.log(`🔄 ${quotaDeferred ? 'Deferring' : 'Retrying'} Job ${jobId} in ${retryDelayMs}ms...`);
 
         try {
           await timed('retryStatusUpdate', () => withTenantTransaction(trustedOrgId, client => jobRepo.updateJobStatus(client, jobId, {
             status: 'retrying',
             errorLog: procErr.message,
+            nextAttemptAt: new Date(Date.now() + retryDelayMs),
           })));
         } catch (dbErr) {
           console.error('Error updating job status to retrying:', dbErr.message);
@@ -436,45 +468,17 @@ class DocumentProcessor {
         // Permanent failure or max attempts exhausted -> mark FAILED & send to DLQ
         console.error(`❌ [${this.workerId}] Job ${jobId} permanently FAILED after ${currentAttempt} attempts.`);
 
-        try {
-          // One tenant transaction: the job, the document and the audit entry fail together.
-          await timed('failureRecord', () => withTenantTransaction(trustedOrgId, async (client) => {
-            await jobRepo.updateJobStatus(client, jobId, {
-              status: 'failed',
-              errorLog: procErr.message,
-              finishedAt: new Date(),
-            });
-
-            // RLS scopes this to the job's organization; the explicit filter stays as a second guard
-            await client.query(
-              "UPDATE documents SET status = 'failed', updated_at = now() WHERE id = $1 AND organization_id = $2",
-              [documentId, trustedOrgId]
-            );
-
-            await auditRepo.log({
-              organizationId: trustedOrgId,
-              actorId: null, // System worker event has no human actor
-              action: 'DOCUMENT_PROCESSING_FAILED',
-              resourceId: documentId,
-              metadata: {
-                jobId,
-                workerId: this.workerId,
-                attempts: currentAttempt,
-                error: procErr.message,
-              },
-            }, client);
-          }));
-
-          // The processing transaction rolled back, but Qdrant is not transactional: remove any
-          // vectors this attempt already upserted so a failed/deleted document leaves no orphans.
-          await timed('failureQdrantCleanup', () => qdrantService.deleteByDocument({
-            organizationId: trustedOrgId,
-            documentId,
-            collectionName: env.QDRANT_COLLECTION,
-          }).catch(err => console.error('Qdrant cleanup after failure failed:', err.message)));
-        } catch (dbErr) {
-          console.error('Error recording job failure in database:', dbErr.message);
-        }
+        // Audit DOC-01: a failed REPROCESS of a ready document must not destroy it. The run's
+        // database writes rolled back; if every committed chunk still has its vector (nothing in
+        // Qdrant was replaced, in this attempt or an earlier one), the document stays ready and
+        // searchable and only the job fails. Any doubt (check error, missing vector) keeps the
+        // previous behaviour: failed + vector cleanup.
+        const intactIds = await this.intactReadyChunkIds(trustedOrgId, documentId)
+          .catch((err) => { console.error('Ready-document check after failure failed:', err.message); return null; });
+        await recordPermanentFailure({
+          workerId: this.workerId, organizationId: trustedOrgId, jobId, documentId,
+          attempts: currentAttempt, error: procErr, intactIds,
+        });
 
         await rabbitmqService.publishDeadLetter(payload, procErr.message);
         recordJob('failed', jobStart);
@@ -487,3 +491,5 @@ class DocumentProcessor {
 }
 
 module.exports = DocumentProcessor;
+module.exports.retryDelayFor = retryDelayFor;
+module.exports.msUntilQuotaReset = msUntilQuotaReset;

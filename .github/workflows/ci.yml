@@ -37,6 +37,21 @@ jobs:
       - run: npm run build
         env: { VITE_API_BASE_URL: /api }
 
+  # Audit CI-02: known-vulnerable production dependencies fail the build. Backend gate is
+  # 'critical': the minio client's transitive advisories (high) have no fixed release yet.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Backend production dependencies
+        run: npm audit --omit=dev --audit-level=critical
+        working-directory: backend
+      - name: Frontend production dependencies
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: frontend
+
   backend:
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -51,7 +66,6 @@ jobs:
       CHAT_RATE_LIMIT: '100'
       JWT_ACCESS_SECRET: ci_only_access_secret_not_for_production_000
       JWT_REFRESH_SECRET: ci_only_refresh_secret_not_for_production_00
-      COOKIE_SECRET: ci_only_cookie_secret_not_for_production_000
       MINIO_ENDPOINT: localhost
       MINIO_ACCESS_KEY: minioadmin
       MINIO_SECRET_KEY: minioadminpassword
@@ -77,6 +91,22 @@ jobs:
           node migrate.js 2>&1 | tee migrate-rerun.log
           grep -q '"message":"Migrations complete","applied":0' migrate-rerun.log
         working-directory: backend
+      # Audit CI-01: the suites in tests/runtime_role connect as the real least-privilege logins
+      # (documind_api, documind_worker, documind_runtime) and are skipped without these URLs. The
+      # passwords are random per run and exist only in this throwaway CI database.
+      - name: Enable the least-privilege login suites
+        run: |
+          pw=$(openssl rand -hex 24)
+          echo "::add-mask::$pw"
+          for role in documind_api documind_worker documind_runtime; do
+            docker exec documind-postgres psql -v ON_ERROR_STOP=1 -U documind_admin -d documind_test \
+              -c "ALTER ROLE $role PASSWORD '$pw'"
+          done
+          {
+            echo "API_ROLE_DATABASE_URL=postgresql://documind_api:$pw@localhost:5433/documind_test"
+            echo "WORKER_ROLE_DATABASE_URL=postgresql://documind_worker:$pw@localhost:5433/documind_test"
+            echo "RUNTIME_ROLE_DATABASE_URL=postgresql://documind_runtime:$pw@localhost:5433/documind_test"
+          } >> "$GITHUB_ENV"
       - name: Test
         run: npm test
         working-directory: backend
@@ -85,7 +115,7 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
-    needs: [frontend, backend]
+    needs: [frontend, backend, audit]
     permissions: { contents: read, packages: write }
     env:
       # Build-time only placeholders so `docker compose config` can resolve required variables.
@@ -97,7 +127,6 @@ jobs:
       DB_WORKER_PASSWORD: ci
       JWT_ACCESS_SECRET: ci
       JWT_REFRESH_SECRET: ci
-      COOKIE_SECRET: ci
       REDIS_PASSWORD: ci
       RABBITMQ_USER: ci
       RABBITMQ_PASSWORD: ci
@@ -115,6 +144,13 @@ jobs:
         run: docker compose -f docker-compose.prod.yml config --quiet
       - name: Build production images
         run: docker compose -f docker-compose.prod.yml build migrate worker frontend
+      # Audit CI-02: the image Render deploys (Dockerfile.api) is built and checked as well
+      - name: Build the Render API image (Dockerfile.api)
+        run: |
+          docker build -f backend/Dockerfile.api --build-arg GIT_COMMIT="$GIT_COMMIT" -t documind-api-render:$IMAGE_TAG backend
+          test "$(docker run --rm --entrypoint id documind-api-render:$IMAGE_TAG -un)" = node
+          ! docker run --rm --entrypoint ls documind-api-render:$IMAGE_TAG -a /app | grep -q '^\.env'
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' documind-api-render:$IMAGE_TAG)" = "$GIT_COMMIT"
       - name: Validate Nginx configuration
         run: |
           docker run --rm --add-host api:127.0.0.1 --add-host frontend:127.0.0.1 \

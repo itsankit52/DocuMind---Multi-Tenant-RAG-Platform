@@ -50,7 +50,10 @@ const RECOVER_ONE_SQL = `
       AND ((j.status = 'processing'
             AND COALESCE(j.locked_at, j.updated_at) < now() - make_interval(mins => $1::int))
         OR (j.status IN ('pending', 'queued', 'retrying')
-            AND j.updated_at < now() - make_interval(mins => $1::int)))
+            AND j.updated_at < now() - make_interval(mins => $1::int)
+            -- DOC-03 (migration 023): a job deliberately waiting (retry backoff, quota deferral)
+            -- is lost only once it is overdue by the lock timeout.
+            AND (j.next_attempt_at IS NULL OR j.next_attempt_at < now() - make_interval(mins => $1::int))))
     FOR UPDATE OF j SKIP LOCKED
   ), decided AS (
     SELECT s.*, (s.superseded OR j.attempts >= COALESCE(j.max_attempts, $3::int)) AS give_up
@@ -141,13 +144,22 @@ async function recoverStaleJobs({
   // Discovery only (ids); every decision and write happens per job under RLS below.
   const { rows: candidates } = await pool.query(CANDIDATES_SQL, [lockTimeoutMinutes, limit]);
   const jobs = [];
+  let errors = 0;
   for (const candidate of candidates) {
-    // A failure rolls back only this job (atomic per job) and ends the sweep; the next sweep retries.
-    const job = await recoverOne(candidate, { lockTimeoutMinutes, maxAttempts });
-    if (job) jobs.push(job);
+    // A failure rolls back only this job (atomic per job). Audit WRK-03: it no longer ends the
+    // sweep, so one bad job cannot block every later one; the next sweep retries it.
+    try {
+      const job = await recoverOne(candidate, { lockTimeoutMinutes, maxAttempts });
+      if (job) jobs.push(job);
+    } catch (err) {
+      errors += 1;
+      logger.error('Stale-job recovery failed for one job', {
+        jobId: candidate.job_id, organizationId: candidate.organization_id, error: err,
+      });
+    }
   }
 
-  const summary = { requeued: 0, failed: 0, superseded: 0, jobs };
+  const summary = { requeued: 0, failed: 0, superseded: 0, errors, jobs };
   for (const job of jobs) {
     const outcome = outcomeOf(job);
     summary[outcome] += 1;
@@ -165,24 +177,5 @@ async function recoverStaleJobs({
   return summary;
 }
 
-/**
- * Periodic sweep loop. Returns a stop() function.
- */
-function startJobRecovery({ intervalMs = env.JOB_RECOVERY_INTERVAL_MS, ...options } = {}) {
-  let running = false;
-  const timer = setInterval(async () => {
-    if (running) return;
-    running = true;
-    try {
-      await recoverStaleJobs(options);
-    } catch (err) {
-      logger.error('Stale-job recovery sweep failed', { error: err });
-    } finally {
-      running = false;
-    }
-  }, intervalMs);
-  if (timer.unref) timer.unref();
-  return () => clearInterval(timer);
-}
-
-module.exports = { recoverStaleJobs, startJobRecovery };
+// The sweep runs from the worker's maintenance scheduler (src/workers/maintenance-scheduler.js).
+module.exports = { recoverStaleJobs };

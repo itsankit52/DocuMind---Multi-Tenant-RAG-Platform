@@ -68,7 +68,7 @@ for (const path of ['/api/documents', '/api/auth/me', '/api/auth/security-events
 const probe = await request(`${API}/api/auth/verify-email`, {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ token: randomBytes(32).toString('base64url') }),
+  body: JSON.stringify({ token: randomBytes(32).toString('base64url'), password: randomBytes(12).toString('base64url') }),
 });
 check('Email verification endpoint answers "invalid link" for an unknown token', probe.status === 400,
   probe.status === 404 ? 'endpoint missing: Phase 5.2 not deployed'

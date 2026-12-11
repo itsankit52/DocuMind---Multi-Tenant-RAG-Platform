@@ -10,6 +10,7 @@ env.example
 # Templates stay trackable (root, backend/, frontend/). Placeholders only.
 !.env.example
 !.env.production.example
+!.env.worker.example
 
 # ── Database backups and dumps ───────────────────────────────────────────────
 backups/
@@ -43,7 +44,6 @@ desktop.ini
 
 
 DATABASE_DESIGN.md
-.gitattributes
 
 # Local-only docs (not pushed; kept on disk)
 docs/perf/

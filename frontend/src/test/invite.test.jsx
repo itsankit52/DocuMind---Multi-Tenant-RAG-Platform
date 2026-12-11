@@ -112,8 +112,6 @@ describe('/invite route', () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole('link', { name: 'Create an account' }));
     await user.type(screen.getByLabelText('Email'), USER.email);
-    await user.type(screen.getByLabelText('Password'), 'Password123!');
-    await user.type(screen.getByLabelText('Confirm password'), 'Password123!');
     await user.click(screen.getByRole('button', { name: 'Create account' }));
     expect(await screen.findByRole('heading', { name: 'Check your email' })).toBeInTheDocument();
     expect(screen.getByText(/open your invitation link again/)).toBeInTheDocument();

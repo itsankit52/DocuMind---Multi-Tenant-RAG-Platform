@@ -121,8 +121,15 @@ export function InvitePage() {
 
   // Existing sign-out, then the login flow. Whatever token is STILL in memory is kept for the
   // next account; a token already cleared (e.g. after a 404 on accept) is never restored.
+  const [switchError, setSwitchError] = useState(null);
   const onSwitchAccount = async () => {
-    await logout();
+    setSwitchError(null);
+    try {
+      await logout();
+    } catch (err) {
+      setSwitchError(err); // FE-05: still signed in as this account
+      return;
+    }
     navigate('/login', { replace: true, state: RETURN_STATE });
   };
 
@@ -193,6 +200,7 @@ export function InvitePage() {
           <button type="button" className="btn btn-secondary btn-block" onClick={onSwitchAccount}>
             Try another account
           </button>
+          {switchError && <Alert message={`You are still signed in. ${switchError.message}`} />}
         </section>
         <BackLink />
       </AuthCard>

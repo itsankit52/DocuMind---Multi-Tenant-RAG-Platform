@@ -20,13 +20,43 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
+  const controllerRef = useRef(null);
   const uploading = progress !== null;
 
-  const onChoose = (e) => {
-    const f = e.target.files?.[0] || null;
+  // Audit FE-09: an upload can always be cancelled (Cancel, ×, Escape) and is aborted on unmount.
+  useEffect(() => () => controllerRef.current?.abort(), []);
+  // A file dropped next to the drop area must not open in the tab either (audit FE-15)
+  useEffect(() => {
+    const keep = (e) => { if (e.dataTransfer?.types?.includes?.('Files')) e.preventDefault(); };
+    window.addEventListener('dragover', keep);
+    window.addEventListener('drop', keep);
+    return () => {
+      window.removeEventListener('dragover', keep);
+      window.removeEventListener('drop', keep);
+    };
+  }, []);
+  const cancel = () => {
+    controllerRef.current?.abort();
+    onClose();
+  };
+
+  const choose = (f) => {
     setFile(f);
     const problem = f ? checkUploadFile(f) : null;
     setError(problem ? { message: problem } : null);
+  };
+  const onChoose = (e) => choose(e.target.files?.[0] || null);
+  // Audit FE-15: the drop area accepts a dropped file (a drop used to open the file in the
+  // browser tab, leaving the app). Only the first file is used, like the file picker.
+  const onDragOver = (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = uploading ? 'none' : 'copy';
+  };
+  const onDrop = (e) => {
+    e.preventDefault();
+    if (uploading) return;
+    const f = e.dataTransfer?.files?.[0];
+    if (f) choose(f);
   };
 
   const onSubmit = async (e) => {
@@ -36,17 +66,22 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
     if (problem) return setError({ message: problem });
     setError(null);
     setProgress(0);
+    const controller = new AbortController();
+    controllerRef.current = controller;
     try {
-      const doc = await onUpload(file, setProgress);
+      const doc = await onUpload(file, setProgress, controller.signal);
       onUploaded(doc);
     } catch (err) {
+      if (err?.cancelled || controller.signal.aborted) return; // closed by the user
       setError(err);
       setProgress(null);
+    } finally {
+      if (controllerRef.current === controller) controllerRef.current = null;
     }
   };
 
   return (
-    <Modal title="Upload document" onClose={onClose} closeDisabled={uploading}>
+    <Modal title="Upload document" onClose={cancel}>
       <form onSubmit={onSubmit} aria-label="Upload document" noValidate>
         <p className="muted small">
           Uploaded documents are processed and indexed so your organization can ask questions about them.
@@ -54,10 +89,10 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
         {/* input first so its focus ring can be drawn on the visible label (input:focus-visible + .dropzone) */}
         <input ref={inputRef} id="upload-input" type="file" accept={ACCEPTED_UPLOAD_EXTENSIONS}
           onChange={onChoose} disabled={uploading} className="visually-hidden" />
-        <label className="dropzone" htmlFor="upload-input">
+        <label className="dropzone" htmlFor="upload-input" onDragOver={onDragOver} onDrop={onDrop}>
           <Icon name="upload" size={20} />
           <strong>Upload a document (PDF or DOCX)</strong>
-          <span>Up to {MAX_UPLOAD_MB} MB · click to choose a file</span>
+          <span>Up to {MAX_UPLOAD_MB} MB · drop a file here or click to choose</span>
         </label>
         {file && (
           <div className="dropzone-file">
@@ -73,7 +108,7 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
         )}
         <Alert error={error} />
         <div className="modal-actions">
-          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={uploading}>Cancel</button>
+          <button type="button" className="btn btn-secondary" onClick={cancel}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={!file || uploading || !!checkUploadFile(file)}>
             {uploading ? 'Uploading…' : 'Upload'}
           </button>

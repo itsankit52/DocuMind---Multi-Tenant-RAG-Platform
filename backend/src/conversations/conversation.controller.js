@@ -32,6 +32,12 @@ const { SseSession, streamRegistry } = require('../sse/sse-session');
 const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const logger = require('../observability/logger');
+const usageGuard = require('../ai/usage-guard');
+
+/** Audit RAG-07: a request refused before any AI work (4xx) gives its daily-budget unit back. */
+const refundIfRefused = async (refund, err) => {
+  if (refund && err && err.statusCode >= 400 && err.statusCode < 500) await refund();
+};
 
 // ─── Chat-specific rate limiter ───────────────────────────────────────────────
 // LLM generation is expensive — apply a tighter limit than general API traffic.
@@ -238,6 +244,7 @@ router.post(
   checkRole(['admin', 'member', 'viewer']),
   chatRateLimiter,
   async (req, res, next) => {
+    let refund = null;
     try {
       const orgId = getOrgId(req, res);
       const userId = req.user.id;
@@ -251,6 +258,7 @@ router.post(
         return next(new AppError('Message content is required.', 400));
       }
 
+      refund = await usageGuard.consumeDailyQuestion(orgId);
       const result = await chatService.sendMessage({
         organizationId: orgId,
         userId,
@@ -262,12 +270,14 @@ router.post(
 
       // 200 for idempotent replays, 201 for new messages
       const statusCode = result.idempotent ? 200 : 201;
+      if (result.idempotent) await refund(); // a replay spends no AI work
 
       res.status(statusCode).json({
         status: 'success',
         data: result,
       });
     } catch (err) {
+      await refundIfRefused(refund, err);
       next(err);
     }
   },
@@ -298,8 +308,13 @@ router.post(
     }
 
     // ── Pre-stream checks: failures here are ordinary HTTP errors ──────────
+    // Audit RAG-07: a stream slot for this user and one unit of the organization's daily budget
+    let release = null;
+    let refund = null;
     let prepared;
     try {
+      release = usageGuard.acquireStream(req.user.id);
+      refund = await usageGuard.consumeDailyQuestion(getOrgId(req, res));
       prepared = await chatStreamService.prepareStream({
         organizationId: getOrgId(req, res),
         userId: req.user.id,
@@ -308,7 +323,10 @@ router.post(
         idempotencyKey: req.headers['idempotency-key'] || null,
         documentIds: req.body && req.body.documentIds, // Phase 5.4: optional scope
       });
+      if (prepared.replay) await refund(); // a replay spends no AI work
     } catch (err) {
+      if (release) release();
+      await refundIfRefused(refund, err);
       return next(err);
     }
 
@@ -325,6 +343,7 @@ router.post(
       logger.error('ChatStream unexpected failure', { error: err });
       session.emit('error', { code: 'INTERNAL_ERROR', message: STREAM_ERRORS.INTERNAL_ERROR });
     } finally {
+      release();
       session.end();
     }
   },

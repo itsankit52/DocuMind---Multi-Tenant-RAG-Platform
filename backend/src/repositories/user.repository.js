@@ -3,7 +3,8 @@ const { pool } = require('../db');
 class UserRepository {
   async findByEmail(email) {
     const { rows } = await pool.query(
-      'SELECT * FROM users WHERE lower(email) = lower($1)',
+      // Audit DB-06: the same expression as the unique index uidx_users_email_normalized (011)
+      'SELECT * FROM users WHERE lower(btrim(email)) = lower(btrim($1))',
       [email]
     );
     return rows[0];
@@ -13,6 +14,18 @@ class UserRepository {
   async findById(id, db = pool) {
     const { rows } = await db.query(
       'SELECT id, email, full_name, status FROM users WHERE id = $1',
+      [id]
+    );
+    return rows[0];
+  }
+
+  /**
+   * For the auth middleware only (API login role): the account plus password_changed_at, which
+   * the tenant role cannot read (migration 024). Access tokens issued before it are refused.
+   */
+  async findForAuth(id) {
+    const { rows } = await pool.query(
+      'SELECT id, email, full_name, status, password_changed_at FROM users WHERE id = $1',
       [id]
     );
     return rows[0];

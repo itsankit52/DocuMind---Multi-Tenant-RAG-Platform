@@ -20,7 +20,7 @@ const { createTestPdf } = require('../fixtures/document.fixtures');
 const h = require('../streaming/stream.helpers');
 
 const register = (body) => supertest(app).post('/api/auth/register').send(body);
-const verify = (token) => supertest(app).post('/api/auth/verify-email').send({ token });
+const verify = (token, password = 'Password123!') => supertest(app).post('/api/auth/verify-email').send({ token, password });
 const login = (email, password) => supertest(app).post('/api/auth/login').send({ email, password });
 const usersWith = async (email) => (await pool.query('SELECT id FROM users WHERE lower(email) = $1', [email])).rowCount;
 
@@ -43,7 +43,10 @@ beforeAll(async () => {
   await h.truncateAll();
   org = await h.createOrgWithUsers('p52', ['admin', 'member', 'viewer', 'removed']);
 });
-beforeEach(() => clearLimits('ratelimit:*'));
+beforeEach(async () => {
+  await clearLimits('ratelimit:*');
+  await clearLimits('signup-notice:*'); // audit SEC-09 daily notice counters
+});
 afterAll(async () => {
   await clearLimits('ratelimit:*');
   await h.truncateAll();
@@ -88,17 +91,37 @@ describe('H1/L1: email-verified sign-up', () => {
     expect(await usersWith('late@documind.test')).toBe(0);
   });
 
-  test('pre-registration takeover is blocked: the mailbox owner\'s link sets the password', async () => {
-    await register({ email: 'victim@documind.test', password: 'AttackerPass1!' }); // attacker, no mailbox access
-    const attackerToken = latestVerificationToken('victim@documind.test');
-    await register({ email: 'victim@documind.test', password: 'VictimPass1!' }); // the real owner
-    const victimToken = latestVerificationToken('victim@documind.test');
-    expect(victimToken).not.toBe(attackerToken);
+  test('pre-registration takeover is blocked: a password sent at sign-up is never used (SEC-02)', async () => {
+    // The attacker signs up with the victim's address and their own password; the victim, who
+    // holds the mailbox, uses that (indistinguishable) link and chooses their own password.
+    await register({ email: 'victim@documind.test', password: 'AttackerPass1!' });
+    const attackerRequestedToken = latestVerificationToken('victim@documind.test');
+    const { rows } = await pool.query("SELECT password_hash FROM email_verifications WHERE email = 'victim@documind.test'");
+    expect(rows.every(r => r.password_hash === null)).toBe(true); // nothing to inherit
 
-    expect((await verify(victimToken)).status).toBe(200);
-    expect((await verify(attackerToken)).status).toBe(400); // consumed with the others
+    expect((await verify(attackerRequestedToken, 'VictimPass1!')).status).toBe(200);
     expect((await login('victim@documind.test', 'AttackerPass1!')).status).toBe(401);
     expect((await login('victim@documind.test', 'VictimPass1!')).status).toBe(200);
+  });
+
+  test('a link needs a valid password; a rejected password does not use the link up', async () => {
+    await register({ email: 'pw@documind.test' });
+    const token = latestVerificationToken('pw@documind.test');
+    const short = await verify(token, 'short');
+    expect(short.status).toBe(400);
+    expect(short.body.message).toMatch(/at least 8/);
+    expect((await supertest(app).post('/api/auth/verify-email').send({ token })).status).toBe(400);
+    expect(await usersWith('pw@documind.test')).toBe(0);
+    expect((await verify(token, 'LongEnough1!')).status).toBe(200);
+    expect((await login('pw@documind.test', 'LongEnough1!')).status).toBe(200);
+  });
+
+  test('a flood of sign-ups by someone else cannot lock the owner out: any open link works', async () => {
+    for (let i = 0; i < MAX_PENDING_PER_EMAIL; i += 1) await register({ email: 'locked@documind.test', password: 'Attacker123!' });
+    await register({ email: 'locked@documind.test' }); // the owner: at the cap, no new mail
+    const token = latestVerificationToken('locked@documind.test'); // any link already in the mailbox
+    expect((await verify(token, 'OwnerChoice1!')).status).toBe(200);
+    expect((await login('locked@documind.test', 'OwnerChoice1!')).status).toBe(200);
   });
 
   test('an existing address gets a notice email, not a link, and the same response', async () => {
@@ -109,6 +132,20 @@ describe('H1/L1: email-verified sign-up', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].subject).toMatch(/already|tried/i);
     expect(sent[0].text).not.toMatch(/verify-email#token=/);
+  });
+
+  // Audit SEC-09: notices to an existing address are capped per day
+  test('at most 3 existing-account notices per address per day; then the same 202 without mail', async () => {
+    const email = 'p52_admin@documind.test';
+    for (let i = 0; i < 3; i += 1) {
+      const before = mailer.outbox.length;
+      expect((await register({ email, password: 'Whatever123!' })).status).toBe(202);
+      expect(mailer.outbox.length).toBe(before + 1);
+    }
+    const before = mailer.outbox.length;
+    const res = await register({ email, password: 'Whatever123!' });
+    expect(res.status).toBe(202);
+    expect(mailer.outbox.length).toBe(before);
   });
 
   test(`at most ${MAX_PENDING_PER_EMAIL} open links per address; further sign-ups send no mail`, async () => {

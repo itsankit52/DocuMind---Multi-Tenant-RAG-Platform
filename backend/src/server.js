@@ -18,12 +18,32 @@ const rabbitmqService = require('./queue/rabbitmq.service');
 const qdrantService = require('./vector/qdrant.service');
 
 const PORT = env.PORT;
+const BUCKET_CHECK_TIMEOUT_MS = 10000;
 
 let server;
+let stopIdentityRetention = null;
 
 async function startServer() {
+  // Audit INF-02: never serve against a database that lacks a migration this build ships with.
+  // Exiting fails the deploy; the previous instance keeps serving until the migration is applied.
   try {
-    await minioService.ensureBucketExists();
+    await require('./db/schema-check').assertSchemaCurrent(pool);
+  } catch (err) {
+    console.error('Refusing to start:', err.code === 'SCHEMA_BEHIND' ? err.message : `schema check failed (${err.code || err.message})`);
+    await pool.end().catch(() => {});
+    process.exit(1);
+  }
+
+  try {
+    // Audit INF-10: a storage endpoint that accepts the connection but never answers must not
+    // keep the API from binding its port (the deploy health check would fail with no log line).
+    let timer;
+    await Promise.race([
+      minioService.ensureBucketExists(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`bucket check timed out after ${BUCKET_CHECK_TIMEOUT_MS}ms`)), BUCKET_CHECK_TIMEOUT_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
     console.log(`🪣 MinIO bucket "${env.MINIO_BUCKET}" ready.`);
   } catch (err) {
     console.error('⚠️ MinIO bucket initialization warning:', err.message);
@@ -32,6 +52,8 @@ async function startServer() {
   server = app.listen(PORT, () => {
     console.log(`🚀 DocuMind Server running in ${env.NODE_ENV} mode on port ${PORT}`);
   });
+  // Audit DB-03: purge expired sign-up links, reset links and refresh tokens.
+  stopIdentityRetention = require('./auth/identity-retention').startIdentityRetention();
 }
 
 startServer();
@@ -40,6 +62,7 @@ let shuttingDown = false;
 
 async function closeResources() {
   try {
+    if (stopIdentityRetention) stopIdentityRetention();
     await pool.end();
     console.log('PostgreSQL pool closed.');
     const redisClient = getRedisClient();
@@ -57,7 +80,7 @@ async function closeResources() {
   }
 }
 
-async function handleShutdown(signal) {
+async function handleShutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.info(`
@@ -80,14 +103,14 @@ ${signal} signal received. Closing HTTP server and resources...`);
 
   if (!server) {
     await closeResources();
-    process.exit(0);
+    process.exit(exitCode);
   }
 
   // Stop accepting new connections; in-flight requests finish, idle keep-alive sockets are closed.
   server.close(async () => {
     console.log('HTTP server closed.');
     await closeResources();
-    process.exit(0);
+    process.exit(exitCode);
   });
   if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
 }
@@ -95,3 +118,15 @@ ${signal} signal received. Closing HTTP server and resources...`);
 // Graceful Shutdown
 process.on('SIGTERM', () => handleShutdown('SIGTERM'));
 process.on('SIGINT', () => handleShutdown('SIGINT'));
+
+// Audit BE-01: a bug must not end the process abruptly (killing every tenant's stream with no
+// log line). Log it, then drain and exit non-zero through the normal shutdown path; the platform
+// restarts the service.
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection; shutting down', { error: reason });
+  handleShutdown('unhandledRejection', 1);
+});
+process.on('uncaughtException', (err) => {
+  logger.error('Uncaught exception; shutting down', { error: err });
+  handleShutdown('uncaughtException', 1);
+});

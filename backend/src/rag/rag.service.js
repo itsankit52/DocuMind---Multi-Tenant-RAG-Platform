@@ -14,7 +14,8 @@ const retrievalService = require('./retrieval.service');
 const contextService = require('./context.service');
 const llmService = require('../llm/llm.service');
 const auditRepo = require('../repositories/audit.repository');
-const AppError = require('../utils/AppError');
+const AppError = require('../utils/AppError');
+const usageGuard = require('../ai/usage-guard');
 const logger = require('../observability/logger');
 
 const NO_CONTEXT_ANSWER = "I couldn't find relevant information in your organization's documents.";
@@ -159,6 +160,7 @@ ${contextText}`
       });
     } catch (llmErr) {
       logger.warn('LLM generation failed', { error: llmErr });
+      if (usageGuard.isQuotaError(llmErr)) throw usageGuard.quotaError(); // audit RAG-07
       throw new AppError('The AI generation service is temporarily unavailable. Please try again.', 503);
     }
 
@@ -202,3 +204,13 @@ ${contextText}`
 
 module.exports = require('../observability/instrument').instrumentRag(new RagService());
 module.exports.NO_CONTEXT_ANSWER = NO_CONTEXT_ANSWER;
+
+/**
+ * Audit RAG-01: true when the answer is one of the fixed "the documents do not say" sentences
+ * (the model is told to use EMPTY_ANSWER verbatim). Such an answer used no source, so it is
+ * stored and shown without citations. Exact match after trivial normalisation only: a real
+ * answer that merely mentions something "not provided" is never affected.
+ */
+const normaliseAnswer = (text) => String(text || '').trim().replace(/^["'“”]+|["'“”]+$/g, '').replace(/\s+/g, ' ').replace(/[.!]+$/, '').toLowerCase();
+const NO_ANSWERS = new Set([NO_CONTEXT_ANSWER, require('../ai/providers/cloudflare-llm.provider').EMPTY_ANSWER].map(normaliseAnswer));
+module.exports.isNoAnswer = (text) => NO_ANSWERS.has(normaliseAnswer(text));

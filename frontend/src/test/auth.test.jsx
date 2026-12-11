@@ -136,15 +136,13 @@ describe("Authentication", () => {
     authApi.register.mockResolvedValue({ verificationRequired: true });
     renderApp("/register");
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Password"), "Password123!");
-    await user.type(screen.getByLabelText("Confirm password"), "Password123!");
+    await user.type(await screen.findByLabelText("Email"), "alice@example.com "); // trailing space is trimmed
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument(); // chosen on the emailed link (SEC-02)
     await user.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("heading", { name: "Check your email" })).toBeInTheDocument();
     expect(screen.getByText("alice@example.com")).toBeInTheDocument();
     expect(authApi.register).toHaveBeenCalledWith({
       email: "alice@example.com",
-      password: "Password123!",
       fullName: undefined,
     });
     expect(authApi.login).not.toHaveBeenCalled();
@@ -158,12 +156,10 @@ describe("Authentication", () => {
     authApi.me.mockRejectedValue(unauthorized());
     renderApp("/register");
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText("Email"), "alice@example.com");
-    await user.type(screen.getByLabelText("Password"), "short");
-    await user.type(screen.getByLabelText("Confirm password"), "short");
+    await user.type(await screen.findByLabelText("Email"), "not-an-email");
     await user.click(screen.getByRole("button", { name: "Create account" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "at least 8 characters",
+      "Enter a valid email address.",
     );
     expect(authApi.register).not.toHaveBeenCalled();
   });
@@ -245,5 +241,37 @@ describe("Authentication", () => {
     await user.selectOptions(screen.getByLabelText("Organization"), "org-b");
     await waitFor(() => expect(getActiveOrganizationId()).toBe("org-b"));
     expect(organizationApi.select).toHaveBeenLastCalledWith("org-b");
+  });
+});
+
+describe("Cross-tab session sync (audit FE-15)", () => {
+  it("signing out in one tab signs the other tab out; signing in again signs it back in", async () => {
+    mockSignedIn();
+    authApi.logout.mockResolvedValue({});
+    const { within } = await import("@testing-library/react");
+    const tabA = renderApp("/");
+    const tabB = renderApp("/");
+    const a = within(tabA.container);
+    const b = within(tabB.container);
+    expect(await a.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+    expect(await b.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    authApi.me.mockRejectedValue(unauthorized());
+    await user.click(a.getByRole("button", { name: "Sign out" }));
+    expect(await a.findByRole("heading", { name: "Sign in to continue" })).toBeInTheDocument();
+    // tab B (at "/") now shows the signed-out home instead of the dashboard
+    await waitFor(() => expect(b.queryByRole("heading", { name: "Dashboard" })).not.toBeInTheDocument());
+    expect(b.queryByRole("button", { name: "Sign out" })).not.toBeInTheDocument();
+    // a deliberate sign-out elsewhere is not presented as an expired session
+    expect(b.queryByText("Your session has expired. Please sign in again.")).not.toBeInTheDocument();
+
+    mockSignedIn();
+    authApi.login.mockResolvedValue({ user: USER });
+    await user.type(a.getByLabelText("Email"), "alice@example.com");
+    await user.type(a.getByLabelText("Password"), "Password123!");
+    await user.click(a.getByRole("button", { name: "Sign in" }));
+    expect(await a.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
+    expect(await b.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
   });
 });

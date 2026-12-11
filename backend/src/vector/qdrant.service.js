@@ -175,15 +175,14 @@ class QdrantService {
         }),
       });
 
-      // Create payload indices for fast tenant-scoped filtering
-      await this.createPayloadIndex(collectionName, 'organization_id', 'keyword');
-      await this.createPayloadIndex(collectionName, 'document_id', 'keyword');
       console.log(`[Qdrant] Collection '${collectionName}' created successfully.`);
     }
-    if (embeddingVersion) {
-      // Idempotent; also backfills the index on collections created before this field existed
-      await this.createPayloadIndex(collectionName, 'embedding_version', 'keyword');
-    }
+    // Payload indexes for tenant-scoped filtering. Idempotent, and ensured on every verification
+    // (audit WRK-04): they used to be created only together with the collection, so a transient
+    // failure then left them missing for good. A failure now throws before the collection is
+    // cached as verified, so the next job tries again.
+    const indexed = ['organization_id', 'document_id', ...(embeddingVersion ? ['embedding_version'] : [])];
+    for (const field of indexed) await this.createPayloadIndex(collectionName, field, 'keyword');
     this._verifiedCollections.add(cacheKey);
     return true;
   }
@@ -200,7 +199,8 @@ class QdrantService {
    */
   async createPayloadIndex(collectionName, fieldName, fieldSchema = 'keyword') {
     try {
-      await this._request(`/collections/${collectionName}/index`, {
+      // wait=true: "verified" must mean the index exists (Qdrant otherwise applies it later)
+      await this._request(`/collections/${collectionName}/index?wait=true`, {
         method: 'PUT',
         body: JSON.stringify({
           field_name: fieldName,
@@ -208,10 +208,9 @@ class QdrantService {
         }),
       });
     } catch (err) {
-      // Ignore if index already exists
-      if (!err.message.includes('already exists')) {
-        console.warn(`[Qdrant] Note creating index on ${fieldName}:`, err.message);
-      }
+      // An existing index is fine; anything else is a real failure (audit WRK-04: it was only
+      // logged, leaving the index missing).
+      if (!String(err && err.message).includes('already exists')) throw err;
     }
   }
 
@@ -309,6 +308,23 @@ class QdrantService {
   }
 
   /**
+   * How many of `pointIds` exist in the collection (no payloads or vectors are transferred).
+   * Used after a failed reprocess (audit DOC-01) to tell whether a ready document's vectors are
+   * still the ones its committed chunks point to.
+   */
+  async countExistingPoints(collectionName = this.collectionName, pointIds = [], batchSize = 256) {
+    let found = 0;
+    for (let i = 0; i < pointIds.length; i += batchSize) {
+      const res = await this._request(`/collections/${collectionName}/points`, {
+        method: 'POST',
+        body: JSON.stringify({ ids: pointIds.slice(i, i + batchSize), with_payload: false, with_vector: false }),
+      });
+      found += Array.isArray(res && res.result) ? res.result.length : 0;
+    }
+    return found;
+  }
+
+  /**
    * Delete specific point IDs from Qdrant.
    */
   async deletePoints(collectionName = this.collectionName, pointIds = []) {
@@ -327,7 +343,11 @@ class QdrantService {
    *
    * @param {object} params - { organizationId, documentId, collectionName }
    */
-  async deleteByDocument({ organizationId, documentId, collectionName = this.collectionName, ignoreMissingCollection = false }) {
+  /**
+   * Delete a document's vectors (tenant-scoped). exceptIds (audit DOC-05): keep these point ids,
+   * i.e. delete only the stale vectors of a document whose current chunks are those ids.
+   */
+  async deleteByDocument({ organizationId, documentId, collectionName = this.collectionName, ignoreMissingCollection = false, exceptIds = null }) {
     if (!organizationId || !documentId) {
       throw new Error('organizationId and documentId are required to delete document vectors safely.');
     }
@@ -338,6 +358,7 @@ class QdrantService {
         { key: 'document_id', match: { value: documentId } },
       ],
     };
+    if (Array.isArray(exceptIds) && exceptIds.length > 0) filter.must_not = [{ has_id: exceptIds }];
 
     try {
       return await this._request(`/collections/${collectionName}/points/delete?wait=true`, {

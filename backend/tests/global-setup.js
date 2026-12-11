@@ -9,8 +9,31 @@
  */
 const guard = require('./guard-test-db');
 
+const COUNTER_PATTERNS = ['ratelimit:*', 'ai-budget:*', 'signup-notice:*'];
+
+/**
+ * Audit CI-04: counters left by an earlier (possibly aborted) run must not leak into this one.
+ * Runs only after the guard accepted REDIS_URL as a dedicated, non-zero test database.
+ */
+async function clearTestCounters() {
+  const client = require('redis').createClient({ url: process.env.REDIS_URL, socket: { connectTimeout: 3000, reconnectStrategy: false } });
+  client.on('error', () => {});
+  try {
+    await client.connect();
+    for (const pattern of COUNTER_PATTERNS) {
+      const keys = await client.keys(pattern);
+      if (keys.length) await client.del(keys);
+    }
+  } catch (err) {
+    console.warn(`[global-setup] could not clear test counters: ${err.message}`);
+  } finally {
+    if (client.isOpen) await client.quit().catch(() => {});
+  }
+}
+
 module.exports = async (globalConfig, projectConfig) => {
   await guard(globalConfig, projectConfig);
+  await clearTestCounters();
 
   if (process.env.CLOUDFLARE_LIVE_TESTS === '1') {
     if (!process.env.CLOUDFLARE_ACCOUNT_ID || !process.env.CLOUDFLARE_API_TOKEN) {

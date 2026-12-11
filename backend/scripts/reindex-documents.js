@@ -7,6 +7,10 @@
  *   node scripts/reindex-documents.js --org <uuid>         # limit to one organization
  *   node scripts/reindex-documents.js --limit 20           # at most N documents per run
  *   node scripts/reindex-documents.js --include-failed     # also re-queue documents in 'failed'
+ *   node scripts/reindex-documents.js --all                # EVERY ready document, whatever its
+ *                                                          # embedding version (rebuild after the
+ *                                                          # Qdrant collection was lost; audit INF-05)
+ *   node scripts/reindex-documents.js --org <uuid> --doc <uuid>  # one document (any version)
  *   node scripts/reindex-documents.js --apply              # actually queue reprocessing jobs
  *
  * How it works: each selected document is re-queued through the SAME path as
@@ -16,8 +20,9 @@
  * script and no vector or collection is deleted (the legacy collection stays untouched).
  *
  * Idempotent: documents with an active job (pending/queued/processing/retrying) are skipped,
- * and documents whose chunks already carry the current embedding_version are not selected, so
- * re-running only picks up what is still outstanding.
+ * and (without --all / --doc) documents whose chunks already carry the current embedding_version
+ * are not selected, so re-running only picks up what is still outstanding. --all re-queues every
+ * ready document on each run: use --limit and the dry run to pace it against the AI quota.
  *
  * Tenant isolation: documents are listed per organization inside withTenantTransaction (RLS).
  * Run with the same environment as the API (DATABASE_URL, RABBITMQ_*, CLOUDFLARE_* ...).
@@ -25,28 +30,61 @@
 
 const path = require('path');
 
-process.chdir(path.join(__dirname, '..'));
-
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Published Workers AI price for @cf/baai/bge-base-en-v1.5 (neurons per 1M input tokens)
 const BGE_BASE_NEURONS_PER_M_TOKENS = 6058;
 
 function parseArgs(argv) {
-  const args = { apply: false, org: null, limit: Infinity, includeFailed: false };
+  const args = { apply: false, org: null, doc: null, all: false, limit: Infinity, includeFailed: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--apply') args.apply = true;
     else if (a === '--include-failed') args.includeFailed = true;
+    else if (a === '--all') args.all = true;
     else if (a === '--org') args.org = argv[++i];
+    else if (a === '--doc') args.doc = argv[++i];
     else if (a === '--limit') args.limit = Number(argv[++i]);
     else if (a === '--help' || a === '-h') args.help = true;
     else throw new Error(`Unknown argument: ${a}`);
   }
   if (args.org !== null && !UUID_RE.test(args.org || '')) throw new Error('--org must be an organization UUID');
+  if (args.doc !== null && !UUID_RE.test(args.doc || '')) throw new Error('--doc must be a document UUID');
+  // Documents are read per organization under RLS, so one document needs its organization.
+  if (args.doc !== null && args.org === null) throw new Error('--doc requires --org <organization uuid>');
   if (!(args.limit === Infinity || (Number.isInteger(args.limit) && args.limit > 0))) {
     throw new Error('--limit must be a positive integer');
   }
   return args;
+}
+
+/**
+ * Documents of the current tenant (call inside withTenantTransaction) to re-queue:
+ *   default — ready documents with a chunk from another embedding version
+ *   all     — every ready document, whatever its version (after the collection was lost)
+ *   docId   — only that document, whatever its version
+ *   includeFailed — also documents in 'failed'
+ */
+async function findCandidates(client, { version, includeFailed = false, all = false, docId = null }) {
+  const { rows } = await client.query(
+    `SELECT d.id, d.status,
+            EXISTS (SELECT 1 FROM document_processing_jobs j
+                    WHERE j.document_id = d.id
+                      AND j.status IN ('pending', 'queued', 'processing', 'retrying')) AS has_active_job,
+            (SELECT COUNT(*) FROM document_chunks c WHERE c.document_id = d.id)::int AS chunk_count,
+            (SELECT COALESCE(SUM(c.character_count), 0) FROM document_chunks c WHERE c.document_id = d.id)::bigint AS char_count
+       FROM documents d
+      WHERE d.deleted_at IS NULL
+        AND ($4::uuid IS NULL OR d.id = $4::uuid)
+        AND (
+              (d.status = 'ready' AND ($3::boolean OR EXISTS (
+                  SELECT 1 FROM document_chunks c
+                   WHERE c.document_id = d.id AND c.embedding_version IS DISTINCT FROM $1)))
+           OR ($2::boolean AND d.status = 'failed')
+            )
+      ORDER BY d.created_at`,
+    [version, includeFailed, all || docId !== null, docId],
+  );
+  return rows;
 }
 
 async function main() {
@@ -65,6 +103,7 @@ async function main() {
 
   const version = embeddingService.version;
   console.log(`Mode: ${args.apply ? 'APPLY (jobs will be queued)' : 'DRY RUN (no changes)'}`);
+  console.log(`Selection: ${args.doc ? `document ${args.doc}` : args.all ? 'ALL ready documents' : 'ready documents with other embedding versions'}${args.includeFailed ? ' + failed documents' : ''}`);
   console.log(`Target embedding version: ${version}`);
   console.log(`Target Qdrant collection: ${env.QDRANT_COLLECTION}`);
   if (env.QDRANT_LEGACY_COLLECTION) console.log(`Legacy collection (left untouched): ${env.QDRANT_LEGACY_COLLECTION}`);
@@ -79,27 +118,9 @@ async function main() {
   try {
     for (const orgId of orgIds) {
       if (remaining <= 0) break;
-      const docs = await withTenantTransaction(orgId, async (client) => {
-        const { rows } = await client.query(
-          `SELECT d.id, d.status,
-                  EXISTS (SELECT 1 FROM document_processing_jobs j
-                          WHERE j.document_id = d.id
-                            AND j.status IN ('pending', 'queued', 'processing', 'retrying')) AS has_active_job,
-                  (SELECT COUNT(*) FROM document_chunks c WHERE c.document_id = d.id)::int AS chunk_count,
-                  (SELECT COALESCE(SUM(c.character_count), 0) FROM document_chunks c WHERE c.document_id = d.id)::bigint AS char_count
-             FROM documents d
-            WHERE d.deleted_at IS NULL
-              AND (
-                    (d.status = 'ready' AND EXISTS (
-                        SELECT 1 FROM document_chunks c
-                         WHERE c.document_id = d.id AND c.embedding_version IS DISTINCT FROM $1))
-                 OR ($2::boolean AND d.status = 'failed')
-                  )
-            ORDER BY d.created_at`,
-          [version, args.includeFailed],
-        );
-        return rows;
-      });
+      const docs = await withTenantTransaction(orgId, (client) => findCandidates(client, {
+        version, includeFailed: args.includeFailed, all: args.all, docId: args.doc,
+      }));
 
       for (const doc of docs) {
         if (remaining <= 0) break;
@@ -144,7 +165,12 @@ async function main() {
   return totals.failed > 0 ? 1 : 0;
 }
 
-main().then(code => process.exit(code)).catch(err => {
-  console.error(`reindex-documents failed: ${err.message}`);
-  process.exit(1);
-});
+module.exports = { parseArgs, findCandidates };
+
+if (require.main === module) {
+  process.chdir(path.join(__dirname, '..'));
+  main().then(code => process.exit(code)).catch(err => {
+    console.error(`reindex-documents failed: ${err.message}`);
+    process.exit(1);
+  });
+}

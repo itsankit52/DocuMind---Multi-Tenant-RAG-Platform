@@ -1,8 +1,7 @@
 const crypto = require('crypto');
 const { uuidv7 } = require('uuidv7');
 const minioService = require('../storage/minio.service');
-const rabbitmqService = require('../queue/rabbitmq.service');
-const { withPublishTimeout } = require('../queue/publish-timeout');
+const { publishOutboxEvent } = require('../queue/direct-publish');
 const docRepo = require('../repositories/document.repository');
 const jobRepo = require('../repositories/job.repository');
 const chunkRepo = require('../repositories/chunk.repository');
@@ -13,9 +12,20 @@ const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const { isDocx, declaredSizeProblem } = require('./docx-signature');
 const { cleanupDeletedDocument } = require('./document-cleanup');
+const { publicJobError } = require('./job-error');
+const logger = require('../observability/logger');
+
+/** { requestId } of the current HTTP request, when there is one. */
+const requestIdField = () => {
+  const { requestId } = logger.getContext();
+  return typeof requestId === 'string' ? { requestId } : {};
+};
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const extensionOf = (name) => (String(name || '').includes('.') ? String(name).split('.').pop().toLowerCase() : '');
+// Audit DOC-10: filename and original_name are VARCHAR(255); longer names are a 400 before
+// anything is stored (they used to fail in PostgreSQL as a 500 after the object was uploaded).
+const MAX_FILENAME_LENGTH = 255;
 
 function sanitizeFilename(originalName) {
   if (!originalName || typeof originalName !== 'string') {
@@ -42,10 +52,18 @@ function validateFile(file) {
     throw new AppError('Cannot upload an empty file.', 400);
   }
 
-  const ext = (file.originalname || '').split('.').pop().toLowerCase();
+  if (String(file.originalname || '').length > MAX_FILENAME_LENGTH) {
+    throw new AppError(`The file name is too long (at most ${MAX_FILENAME_LENGTH} characters).`, 400);
+  }
+
+  // Audit DOC-10: the same helper everywhere ("pdf" with no dot has no extension; it used to pass
+  // here and then be stored and processed as DOCX).
+  const ext = extensionOf(file.originalname);
   const allowedExtensions = ['pdf', 'docx'];
   if (!allowedExtensions.includes(ext)) {
-    throw new AppError(`Unsupported file extension '.${ext}'. Allowed extensions: .pdf, .docx.`, 400);
+    throw new AppError(ext
+      ? `Unsupported file extension '.${ext}'. Allowed extensions: .pdf, .docx.`
+      : 'The file name has no extension. Allowed extensions: .pdf, .docx.', 400);
   }
 
   // The declared type must be one that fits the extension (generic binary types are accepted:
@@ -166,6 +184,7 @@ class DocumentService {
           documentId,
           organizationId: orgId,
           version: 1,
+          ...requestIdField(), // audit WRK-04: correlates the worker's logs with this request
         };
 
         const outbox = await outboxRepo.createEvent(client, {
@@ -203,15 +222,9 @@ class DocumentService {
       throw dbErr;
     }
 
-    // Step 3: Publish to RabbitMQ (Transactional Outbox Publisher)
-    try {
-      // Phase 4.6: bounded confirm wait — a stalled broker must not hang the request; on timeout
-      // the event stays pending in the outbox and the worker's relay publishes it.
-      await withPublishTimeout(rabbitmqService.publish(result.jobPayload));
-      await outboxRepo.markPublished({ query: (q, v) => require('../db').pool.query(q, v) }, result.outbox.id);
-    } catch (pubErr) {
-      console.warn('⚠️ Warning: Direct RabbitMQ publish failed, message remains in outbox:', pubErr.message);
-    }
+    // Step 3: Publish to RabbitMQ (Transactional Outbox Publisher). Phase 4.6: bounded confirm
+    // wait; audit DOC-07: one quick retry on failure, then the worker's outbox relay.
+    await publishOutboxEvent(result.jobPayload, result.outbox.id, { operation: 'document_upload' });
 
     return {
       ...result.doc,
@@ -273,7 +286,7 @@ class DocumentService {
               stage: latestJob.stage,
               attempts: latestJob.attempts,
               maxAttempts: latestJob.max_attempts,
-              errorLog: latestJob.error_log,
+              errorLog: publicJobError(latestJob.error_log), // audit SEC-11: never the raw text
               startedAt: latestJob.started_at,
               finishedAt: latestJob.finished_at,
             }
@@ -307,6 +320,10 @@ class DocumentService {
       // One active job per document: repeated clicks must not queue duplicate (re-embedding)
       // work. A 'processing' job older than the lock timeout belongs to a dead worker and
       // does not block (stale-job recovery settles it).
+      // Audit DB-07: lock the document row first so two concurrent requests cannot both pass the
+      // check below; the second waits, then sees the first one's job. NO KEY UPDATE does not
+      // block the worker's foreign-key inserts (chunks, jobs) for this document.
+      await client.query('SELECT 1 FROM documents WHERE id = $1 FOR NO KEY UPDATE', [documentId]);
       const { rows: active } = await client.query(
         `SELECT 1 FROM document_processing_jobs
           WHERE document_id = $1
@@ -335,6 +352,7 @@ class DocumentService {
         documentId,
         organizationId: orgId,
         version: 1,
+        ...requestIdField(), // audit WRK-04: correlates the worker's logs with this request
       };
 
       const outbox = await outboxRepo.createEvent(client, {
@@ -356,14 +374,8 @@ class DocumentService {
       return { doc, job, outbox, jobPayload };
     });
 
-    try {
-      // Phase 4.6: bounded confirm wait — a stalled broker must not hang the request; on timeout
-      // the event stays pending in the outbox and the worker's relay publishes it.
-      await withPublishTimeout(rabbitmqService.publish(result.jobPayload));
-      await outboxRepo.markPublished({ query: (q, v) => require('../db').pool.query(q, v) }, result.outbox.id);
-    } catch (pubErr) {
-      console.warn('⚠️ Warning: Direct RabbitMQ publish failed on reprocess:', pubErr.message);
-    }
+    // Phase 4.6 bounded confirm wait; audit DOC-07: one quick retry, then the outbox relay.
+    await publishOutboxEvent(result.jobPayload, result.outbox.id, { operation: 'document_reprocess' });
 
     return {
       message: 'Reprocessing job queued successfully',
@@ -448,6 +460,9 @@ class DocumentService {
       // processed. "report" or "report.txt" for a PDF becomes "report.pdf" / "report.txt.pdf".
       const currentExt = extensionOf(doc.filename);
       if (currentExt && extensionOf(safeName) !== currentExt) safeName = `${safeName}.${currentExt}`;
+      if (safeName.length > MAX_FILENAME_LENGTH) {
+        throw new AppError(`The file name is too long (at most ${MAX_FILENAME_LENGTH} characters).`, 400);
+      }
 
       const updated = await docRepo.updateMetadata(client, documentId, { filename: safeName });
 

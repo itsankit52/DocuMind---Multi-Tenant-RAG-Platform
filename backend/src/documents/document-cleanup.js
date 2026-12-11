@@ -9,8 +9,10 @@
  * Discovery is the read-only SECURITY DEFINER function of migration 020 (ids only); every read
  * and write of a document happens in its own tenant transaction (documind_app, RLS).
  * Both removals are idempotent (a missing object or point is not an error), so a retry, or the
- * API and the worker overlapping, is harmless. document_chunks rows are kept: citations of
- * earlier answers reference them (migration 006).
+ * API and the worker overlapping, is harmless. When the cleanup succeeds, the document's
+ * document_chunks rows (its full extracted text) are deleted in the same transaction (audit
+ * DB-03). Earlier answers keep their citations: a citation stores the document name, page and
+ * chunk index itself, and its chunk_id reference becomes NULL (ON DELETE SET NULL, migration 006).
  */
 const { pool } = require('../db');
 const { withTenantTransaction } = require('../db/transaction');
@@ -33,12 +35,21 @@ async function removeStoredData({ organizationId, documentId, storageKey }) {
 }
 
 async function markOutcome(organizationId, documentId, succeeded) {
-  await withTenantTransaction(organizationId, (client) => client.query(
-    succeeded
-      ? 'UPDATE documents SET cleanup_completed_at = now() WHERE id = $1 AND deleted_at IS NOT NULL AND cleanup_completed_at IS NULL'
-      : 'UPDATE documents SET cleanup_attempts = cleanup_attempts + 1 WHERE id = $1 AND deleted_at IS NOT NULL AND cleanup_completed_at IS NULL',
-    [documentId],
-  ));
+  await withTenantTransaction(organizationId, async (client) => {
+    if (!succeeded) {
+      await client.query(
+        'UPDATE documents SET cleanup_attempts = cleanup_attempts + 1 WHERE id = $1 AND deleted_at IS NOT NULL AND cleanup_completed_at IS NULL',
+        [documentId],
+      );
+      return;
+    }
+    const { rowCount } = await client.query(
+      'UPDATE documents SET cleanup_completed_at = now() WHERE id = $1 AND deleted_at IS NOT NULL AND cleanup_completed_at IS NULL',
+      [documentId],
+    );
+    // Only for a document that is (still) deleted: never touch a live document's chunks.
+    if (rowCount > 0) await client.query('DELETE FROM document_chunks WHERE document_id = $1', [documentId]);
+  });
 }
 
 /**

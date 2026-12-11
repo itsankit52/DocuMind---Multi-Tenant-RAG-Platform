@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { AuthProvider } from '../context/AuthContext';
+import { AppRoutes } from '../App';
 import { CitationList } from '../components/CitationList';
 import { conversationApi, documentApi, organizationApi } from './apiMock';
 import { mockSignedIn, renderApp, resetApiMocks, USER } from './utils';
@@ -32,6 +34,19 @@ describe('Dashboard', () => {
     expect(stats.getByText('2')).toBeInTheDocument();
     expect(stats.getByText('1 ready · 1 processing')).toBeInTheDocument();
     expect(stats.getByText('2.0 MB')).toBeInTheDocument(); // sum of file sizes
+  });
+
+  it('with more documents than it loads, status counts come from the server totals (audit FE-15)', async () => {
+    const totals = { ready: 230, pending: 12, failed: 8 };
+    documentApi.list.mockImplementation(({ status } = {}) => Promise.resolve(status
+      ? { documents: [doc({ status })], pagination: { totalCount: totals[status] } }
+      : { documents: Array.from({ length: 100 }, (_, i) => doc({ id: `d${i}` })), pagination: { totalCount: 250 } }));
+    renderApp('/');
+    const stats = within(await screen.findByRole('region', { name: 'Organization statistics' }));
+    expect(await stats.findByText('250')).toBeInTheDocument();
+    expect(await stats.findByText('230 ready · 12 processing · 8 failed')).toBeInTheDocument();
+    expect(stats.queryByText('100 ready')).not.toBeInTheDocument();
+    expect(stats.getByText('Across your 100 most recent documents')).toBeInTheDocument();
   });
 
   it('non-admins see their role instead of a member count (members API is admin-only)', async () => {
@@ -91,6 +106,25 @@ describe('Documents filters', () => {
   });
 });
 
+describe('One-time notices (audit FE-15)', () => {
+  it.each([
+    ['/', "You're now a member of Acme."],
+    ['/settings/account', 'Your Google account is now linked.'],
+  ])('%s shows the notice once and removes it from the history entry', async (pathname, notice) => {
+    let current;
+    const Probe = () => { current = useLocation(); return null; };
+    render(
+      <MemoryRouter initialEntries={[{ pathname, state: { notice } }]}>
+        <AuthProvider><AppRoutes /><Probe /></AuthProvider>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(notice)).toBeInTheDocument();
+    await waitFor(() => expect(current.state).toBeNull()); // a reload would not bring it back
+    expect(current.pathname).toBe(pathname);
+    expect(screen.getByText(notice)).toBeInTheDocument(); // still visible until dismissed
+  });
+});
+
 describe('Document details', () => {
   it('shows metadata, processing state and permitted actions', async () => {
     documentApi.get.mockResolvedValue({ document: doc() });
@@ -102,6 +136,34 @@ describe('Document details', () => {
     expect(screen.getByText('You')).toBeInTheDocument(); // uploaded by the signed-in user
     expect(screen.getByRole('button', { name: /Download/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Delete/ })).toBeInTheDocument();
+  });
+
+  it('a failed status poll is retried with backoff and stops after repeated failures with a notice (audit FE-12)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      documentApi.get
+        .mockResolvedValueOnce({ document: doc({ status: 'processing' }) })
+        .mockRejectedValue(Object.assign(new Error('Network error'), { status: 0 }));
+      documentApi.processing.mockResolvedValue(null);
+      renderApp('/documents/d1');
+      expect(await screen.findByRole('heading', { level: 1, name: 'policy.pdf' })).toBeInTheDocument();
+
+      // 3 s, then backoff 6 s, 12 s, 15 s, 15 s: five failed polls in total
+      for (const ms of [3000, 6000, 12000, 15000, 15000]) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      }
+      expect(documentApi.get).toHaveBeenCalledTimes(6);
+      expect(await screen.findByText(/processing status could not be refreshed/)).toBeInTheDocument();
+      await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+      expect(documentApi.get).toHaveBeenCalledTimes(6); // stopped
+
+      documentApi.get.mockResolvedValue({ document: doc({ status: 'ready' }) });
+      await act(async () => { screen.getByRole('button', { name: 'Retry' }).click(); });
+      await waitFor(() => expect(screen.queryByText(/processing status could not be refreshed/)).not.toBeInTheDocument());
+      expect(documentApi.get).toHaveBeenCalledTimes(7);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('viewers get no modification actions; unknown documents show not found', async () => {

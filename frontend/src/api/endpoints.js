@@ -7,20 +7,31 @@ import { API_BASE_URL, http } from './client';
 
 const data = (res) => res.data?.data;
 
+/** Upload cap: 50 MB at about 60 KB/s. The user can cancel sooner (audit FE-09). */
+export const UPLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+
 export const authApi = {
   register: (body) => http.post('/auth/register', body, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
   login: (body) => http.post('/auth/login', body, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
   // Uses an emailed sign-up link (token from /verify-email#token=…) → { verified, created }
-  verifyEmail: (token) => http.post('/auth/verify-email', { token }, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
+  verifyEmail: (token, password) => http.post('/auth/verify-email', { token, password },{ skipAuthRefresh: true, skipOrgHeader: true }).then(data),
   logout: () => http.post('/auth/logout', null, { skipAuthRefresh: true, skipOrgHeader: true }),
   // /auth/me returns { user, organizations } (active memberships only)
   me: (config = {}) => http.get('/auth/me', { skipOrgHeader: true, ...config }).then(data),
   // Google sign-in is a full-page redirect to the backend (it 302s to Google); never an XHR.
   googleSignInUrl: () => `${API_BASE_URL}/auth/google`,
-  // Signed-in user re-enters their password → { url } of Google's consent page (linking)
+  // Audit FE-15: public → { enabled } (whether Google sign-in is configured on the server)
+  googleStatus: () => http.get('/auth/google/status', { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
   // Phase 5.6: the signed-in user's own recent authentication events → { events }
   securityEvents: () => http.get('/auth/security-events', { skipOrgHeader: true }).then(data),
-  linkGoogle: (password) => http.post('/auth/google/link', { password }, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
+  // Signed-in user re-enters their password → { url } to navigate to (the API then goes to Google).
+  // Audit FE-08: an expired access token is refreshed as usual; a wrong password is a 401 with
+  // code INCORRECT_PASSWORD, which the client does not treat as an expired session.
+  linkGoogle: (password) => http.post('/auth/google/link', { password }, { skipOrgHeader: true }).then(data),
+  // Audit SEC-04. Request: same answer for any address. Reset: token from /reset-password#token=….
+  requestPasswordReset: (email) => http.post('/auth/password-reset/request', { email }, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
+  resetPassword: (token, password) => http.post('/auth/password-reset/confirm', { token, password }, { skipAuthRefresh: true, skipOrgHeader: true }).then(data),
+  changePassword: (currentPassword, newPassword) => http.post('/auth/password/change', { currentPassword, newPassword }, { skipOrgHeader: true }).then(data),
 };
 
 export const organizationApi = {
@@ -38,9 +49,6 @@ export const organizationApi = {
   // Admin-only usage analytics (Phase 5.5): organization-wide counts for the last 7/30/90 days
   analytics: (organizationId, { days = 30 } = {}) =>
     http.get(`/organizations/${encodeURIComponent(organizationId)}/analytics`, { skipOrgHeader: true, params: { days } }).then(data),
-  // Admin-only: renames the organization (the slug never changes) → { organization }
-  update: (organizationId, { name }) =>
-    http.patch(`/organizations/${encodeURIComponent(organizationId)}`, { name }, { skipOrgHeader: true }).then(data),
   // Admin-only: changes an ACTIVE member's role (new members join through invitations)
   saveMember: (organizationId, { email, role }) =>
     http.post(`/organizations/${encodeURIComponent(organizationId)}/members`, { email, role }, { skipOrgHeader: true }).then(data),
@@ -91,6 +99,8 @@ export const documentApi = {
     form.append('file', file);
     return http.post('/documents', form, {
       signal,
+      // Audit FE-09: longer than REQUEST_TIMEOUT_MS for large files on slow links, but never endless
+      timeout: UPLOAD_TIMEOUT_MS,
       onUploadProgress: (e) => {
         if (onProgress && e.total) onProgress(Math.round((e.loaded / e.total) * 100));
       },
@@ -110,7 +120,4 @@ export const conversationApi = {
   get: (id, config = {}) => http.get(`/conversations/${encodeURIComponent(id)}`, config).then(data),
   rename: (id, title) => http.patch(`/conversations/${encodeURIComponent(id)}`, { title }).then(data),
   remove: (id) => http.delete(`/conversations/${encodeURIComponent(id)}`),
-  // Non-streaming Step 9 endpoint (kept for completeness; the UI streams)
-  sendMessage: (id, content, documentIds) => http.post(`/conversations/${encodeURIComponent(id)}/messages`,
-    documentIds && documentIds.length ? { content, documentIds } : { content }).then(data),
 };

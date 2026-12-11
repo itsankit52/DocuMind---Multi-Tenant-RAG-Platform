@@ -33,8 +33,20 @@ x-backend-env: &backend-env
   JWT_REFRESH_SECRET: "${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required}"
   JWT_ACCESS_EXPIRATION: "${JWT_ACCESS_EXPIRATION:-15m}"
   JWT_REFRESH_EXPIRATION: "${JWT_REFRESH_EXPIRATION:-7d}"
-  COOKIE_SECRET: "${COOKIE_SECRET:?COOKIE_SECRET is required}"
+  # Audit INF-08: these were in .env.production.example but never reached the containers.
+  COOKIE_SAME_SITE: "${COOKIE_SAME_SITE:-Strict}"
   CORS_ORIGIN: "${PUBLIC_ORIGIN:?PUBLIC_ORIGIN is required (e.g. https://documind.example.com)}"
+  # Links in emails and invitations, and the Google redirect target
+  APP_BASE_URL: "${PUBLIC_ORIGIN}"
+  # Email (sign-up verification, password reset). Blank = disabled: password sign-up answers 503.
+  EMAIL_PROVIDER: "${EMAIL_PROVIDER:-}"
+  MAILERSEND_API_KEY: "${MAILERSEND_API_KEY:-}"
+  EMAIL_FROM_ADDRESS: "${EMAIL_FROM_ADDRESS:-}"
+  EMAIL_FROM_NAME: "${EMAIL_FROM_NAME:-DocuMind}"
+  # Google sign-in: all three or none
+  GOOGLE_CLIENT_ID: "${GOOGLE_CLIENT_ID:-}"
+  GOOGLE_CLIENT_SECRET: "${GOOGLE_CLIENT_SECRET:-}"
+  GOOGLE_CALLBACK_URL: "${GOOGLE_CALLBACK_URL:-}"
   MINIO_ENDPOINT: minio
   MINIO_PORT: "9000"
   MINIO_USE_SSL: "false"
@@ -144,7 +156,8 @@ services:
     logging: *logging
 
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    # Pinned by digest as well, so a re-pushed tag cannot change what runs.
+    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
@@ -205,6 +218,12 @@ services:
       postgres: { condition: service_healthy }
     networks: [data]
     healthcheck: { disable: true }
+    # Audit INF-10: non-root process on a port above 1024 -> needs no Linux capabilities
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { cpus: "${MIGRATE_CPUS:-1}", memory: "${MIGRATE_MEMORY:-512m}" }
     logging: *logging
 
   api:
@@ -221,6 +240,9 @@ services:
       qdrant:   { condition: service_healthy }
     networks: [edge, data]
     stop_grace_period: 30s
+    # Audit INF-10: non-root process on a port above 1024 -> needs no Linux capabilities
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     deploy:
       resources:
         limits: { cpus: "${API_CPUS:-2}", memory: "${API_MEMORY:-1g}" }
@@ -245,6 +267,9 @@ services:
       qdrant:   { condition: service_healthy }
     networks: [data, egress]       # egress: Cloudflare Workers AI (embeddings)
     stop_grace_period: 30s
+    # Audit INF-10: non-root process on a port above 1024 -> needs no Linux capabilities
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     deploy:
       replicas: ${WORKER_REPLICAS:-1}
       resources:
@@ -258,6 +283,12 @@ services:
     image: documind-frontend:${IMAGE_TAG:-latest}
     restart: unless-stopped
     networks: [edge]
+    # Audit INF-10: non-root process on a port above 1024 -> needs no Linux capabilities
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { cpus: "${FRONTEND_CPUS:-0.5}", memory: "${FRONTEND_MEMORY:-128m}" }
     logging: *logging
 
   nginx:
@@ -278,6 +309,11 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
+    # Audit INF-10: starts as root to bind port 80, so it keeps its default capabilities
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { cpus: "${NGINX_CPUS:-0.5}", memory: "${NGINX_MEMORY:-128m}" }
     logging: *logging
 
   # ── Observability (Step 13) — optional for the app; nothing depends on it ─────
@@ -300,6 +336,12 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    # Audit INF-10: non-root process on a port above 1024 -> needs no Linux capabilities
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { cpus: "${PROMETHEUS_CPUS:-0.5}", memory: "${PROMETHEUS_MEMORY:-512m}" }
     logging: *logging
 
   grafana:
@@ -327,4 +369,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    # Audit INF-10: non-root process (uid 472) on a port above 1024 -> needs no Linux capabilities
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits: { cpus: "${GRAFANA_CPUS:-0.5}", memory: "${GRAFANA_MEMORY:-256m}" }
     logging: *logging

@@ -138,7 +138,7 @@ async function createUser(email, { fullName = 'Invitee User', google = false, st
       [user.id, `google-${crypto.randomBytes(6).toString('hex')}`],
     );
   }
-  return { ...user, token: jwt.sign({ userId: user.id }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' }) };
+  return { ...user, token: jwt.sign({ typ: 'access', userId: user.id }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' }) };
 }
 
 /** Seed an invitation whose raw token is known to the test (only its hash is stored). */

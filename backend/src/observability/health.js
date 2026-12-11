@@ -34,7 +34,7 @@ const expectHealthy = (result) => {
 };
 
 /**
- * Default dependency checks. Required ones gate readiness; Redis, RabbitMQ and Cloudflare Workers AI are optional (the rate limiter
+ * Default dependency checks. Required ones (Postgres, schema) gate readiness; the others are optional (the rate limiter
  * fails open; chat/RAG report their own 503) -> "degraded".
  * Modules are loaded lazily so importing this file never opens connections.
  *
@@ -46,6 +46,12 @@ const EXTERNAL_SUCCESS_CACHE_MS = 60000;
 
 const DEFAULT_CHECKS = {
   postgres: { required: true, run: () => require('../db').pool.query('SELECT 1') },
+  // Audit INF-02: every migration bundled with this build is applied (src/db/schema-check.js).
+  schema: {
+    required: true,
+    successCacheMs: EXTERNAL_SUCCESS_CACHE_MS,
+    run: () => require('../db/schema-check').assertSchemaCurrent(require('../db').pool),
+  },
   redis: {
     required: false,
     run: async () => {
@@ -59,15 +65,28 @@ const DEFAULT_CHECKS = {
   // RabbitMQ connection; on CloudAMQP free tier (1-connection limit) marking this required
   // would cause the API to return 503 on /health/ready whenever the worker holds the connection.
   rabbitmq: { required: false, run: () => require('../queue/rabbitmq.service').connect() },
+  // Audit INF-03: B2 and Qdrant are not required. Sign-in, document lists and chat history work
+  // without them; upload, download and search report their own errors. Down -> "degraded".
   minio: {
-    required: true,
+    required: false,
     successCacheMs: EXTERNAL_SUCCESS_CACHE_MS,
     run: async () => {
       const minio = require('../storage/minio.service');
       if (!(await minio.client.bucketExists(minio.defaultBucket))) throw new Error('bucket missing');
     },
   },
-  qdrant: { required: true, successCacheMs: EXTERNAL_SUCCESS_CACHE_MS, run: async () => expectHealthy(await require('../vector/qdrant.service').healthCheck()) },
+  qdrant: { required: false, successCacheMs: EXTERNAL_SUCCESS_CACHE_MS, run: async () => expectHealthy(await require('../vector/qdrant.service').healthCheck()) },
+  // Audit INF-07: a stopped worker is otherwise invisible (it has no public endpoint). Down when
+  // a runnable job has waited longer than WORKER_BACKLOG_ALERT_SECONDS (migration 026); the
+  // number itself is not returned. Not required: the API itself works.
+  worker_backlog: {
+    required: false,
+    successCacheMs: EXTERNAL_SUCCESS_CACHE_MS,
+    run: async () => {
+      const { rows: [r] } = await require('../db').pool.query('SELECT public.oldest_waiting_job_seconds() AS s');
+      if (r.s > env.WORKER_BACKLOG_ALERT_SECONDS) throw new Error('worker backlog');
+    },
+  },
   // Optional: a Workers AI outage degrades chat/RAG/processing (they report their own errors) but
   // must not take the whole API out of rotation — auth, documents and history keep working.
   // Lightweight: verifies token + model availability via the models/search metadata endpoint

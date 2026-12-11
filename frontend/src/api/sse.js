@@ -127,8 +127,11 @@ export async function streamChatMessage({
 
   let res = await openStream(url, init, fetchImpl);
   if (res.status === 401) {
-    // Same contract as the axios client: one shared refresh, else the session has expired
-    if (await refreshSession()) res = await openStream(url, init, fetchImpl);
+    // Same contract as the axios client: one shared refresh; only a refused refresh means the
+    // session has expired (audit FE-03), a failed one is reported as a retryable error.
+    const refreshed = await refreshSession();
+    if (refreshed.ok) res = await openStream(url, init, fetchImpl);
+    else if (!refreshed.expired) throw refreshed.error;
     else notifySessionExpired();
   }
 

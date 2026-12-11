@@ -22,7 +22,7 @@ export const ANSWER = {
 const NOTES = [
   ['The question', 'Asked in plain language, inside your organization’s workspace — no search syntax, no folders to browse.'],
   ['A grounded answer', 'DocuMind finds the most relevant passages in your organization’s documents and writes the answer from them. The answer streams in as it is generated.'],
-  ['Sources you can check', 'Every answer lists the documents it used, with the page or section and how closely each passage matched the question.'],
+  ['Sources you can check', 'Every answer lists the passages it was based on, with the page or section and how closely each matched the question.'],
 ];
 
 export function AnswersSection() {

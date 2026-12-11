@@ -25,6 +25,8 @@ class AppError extends Error {
     if (err instanceof AppError) return err;
     if (err && err.code === '23505') return new AppError('Resource already exists.', 409);
     if (err && err.code === '22P02') return new AppError('Invalid identifier format.', 400);
+    // Audit BE-05: a value longer than its column (string_data_right_truncation)
+    if (err && err.code === '22001') return new AppError('A value is too long.', 400);
     const bounded = AppError.fromDatabaseLimit(err);
     if (bounded) return bounded;
     const wrapped = new AppError(fallbackMessage, fallbackStatus);

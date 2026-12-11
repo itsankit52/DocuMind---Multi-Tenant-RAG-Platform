@@ -6,6 +6,7 @@ const { checkRole } = require('../middleware/rbac');
 const AppError = require('../utils/AppError');
 const zod = require('zod');
 const rateLimiter = require('../middleware/rate-limiter');
+const logger = require('../observability/logger');
 
 const router = express.Router();
 
@@ -23,6 +24,9 @@ const ingestRateLimiter = rateLimiter({
 const maxSizeBytes = (env.MAX_FILE_SIZE_MB || 10) * 1024 * 1024;
 const upload = multer({
   storage: multer.memoryStorage(),
+  // Audit DOC-08: browsers send the filename as UTF-8 without declaring a charset; the default
+  // (latin1) stored "résumé.pdf" as "rÃ©sumÃ©.pdf".
+  defParamCharset: 'utf8',
   limits: {
     fileSize: maxSizeBytes,
     files: 1, // exactly one file part ("file")
@@ -153,13 +157,23 @@ router.get('/:documentId/download', checkRole(['admin', 'member', 'viewer']), as
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(doc.original_name)}"`);
     res.setHeader('Content-Length', doc.file_size);
 
+    // Audit BE-11: a storage failure before the first byte is a JSON 500; after it, the response is
+    // aborted (never left hanging). A client that goes away destroys the storage stream, so its
+    // socket is not held until a timeout.
     stream.on('error', (err) => {
-      console.error('Error streaming file from MinIO:', err);
       if (!res.headersSent) {
-        return next(new AppError('Failed to stream file.', 500));
+        logger.error('document.download.failed', { error: err });
+        // The file's headers were set but not sent: the error is JSON, not a truncated PDF
+        for (const name of ['Content-Type', 'Content-Disposition', 'Content-Length']) res.removeHeader(name);
+        next(new AppError('Failed to stream file.', 500));
+      } else {
+        logger.error('document.download.interrupted', { error: err });
+        res.destroy(err);
       }
     });
-
+    res.on('close', () => {
+      if (!res.writableFinished) stream.destroy();
+    });
     stream.pipe(res);
   } catch (err) {
     next(err);

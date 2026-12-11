@@ -84,8 +84,8 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
     await pool.query('INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, $3)', [orgBId, adminBId, 'admin']);
 
     // Tokens
-    adminAToken = jwt.sign({ userId: adminAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    adminBToken = jwt.sign({ userId: adminBId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    adminAToken = jwt.sign({ typ: 'access', userId: adminAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    adminBToken = jwt.sign({ typ: 'access', userId: adminBId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
   });
 
   afterAll(async () => {
@@ -498,7 +498,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
         controls
       );
 
-      expect(retryDelay).toBe(2000); // 1st attempt backoff
+      expect(retryDelay).toBe(30000); // 1st attempt backoff (audit DOC-03)
       const jobRow = await pool.query('SELECT * FROM document_processing_jobs WHERE id = $1', [doc.job.id]);
       expect(jobRow.rows[0].status).toBe('retrying');
 
@@ -528,7 +528,7 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
         controls
       );
 
-      expect(retryDelay).toBe(2000);
+      expect(retryDelay).toBe(30000);
       const jobRow = await pool.query('SELECT * FROM document_processing_jobs WHERE id = $1', [doc.job.id]);
       expect(jobRow.rows[0].status).toBe('retrying');
 
@@ -568,7 +568,9 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
       dlqSpy.mockRestore();
     });
 
-    test('Permanent provider error (daily allocation exhausted) fails fast to the DLQ without retry', async () => {
+    // Audit DOC-03: the daily allocation resets at 00:00 UTC, so the job is deferred to just after
+    // the reset (it is no longer failed at once). The last attempt still fails to the DLQ.
+    test('Daily allocation exhausted (3036) defers the job until after the UTC reset, not to the DLQ', async () => {
       const res = await requestWithAuth(adminAToken, orgAId)
         .post('/api/documents')
         .attach('file', samplePdf, 'quota-doc.pdf');
@@ -578,21 +580,23 @@ describe('Step 7 — Embeddings & Qdrant Vector Store Integration Tests', () => 
         new CloudflareAIError('Cloudflare Workers AI error (429/3036) [quota]: daily free allocation used', { kind: 'quota', status: 429, code: 3036 }),
       );
       const dlqSpy = jest.spyOn(rabbitmqService, 'publishDeadLetter');
-      let retried = false;
+      let retryDelay = null;
       let acked = false;
 
       await processor.processJob(
         { event: 'document.process', jobId: doc.job.id, documentId: doc.id, organizationId: orgAId },
-        { ack: () => { acked = true; }, nack: () => {}, retry: () => { retried = true; } },
+        { ack: () => { acked = true; }, nack: () => {}, retry: (d) => { retryDelay = d; } },
       );
 
-      expect(retried).toBe(false);
-      expect(acked).toBe(true);
-      expect(dlqSpy).toHaveBeenCalled(); // never silently dropped
-      const jobRow = await pool.query('SELECT status, attempts FROM document_processing_jobs WHERE id = $1', [doc.job.id]);
-      expect(jobRow.rows[0]).toMatchObject({ status: 'failed', attempts: 1 });
+      expect(retryDelay).toBeGreaterThan(5 * 60 * 1000 - 5000);
+      expect(retryDelay).toBeLessThanOrEqual(24 * 3600 * 1000 + 5 * 60 * 1000);
+      expect(acked).toBe(false);
+      expect(dlqSpy).not.toHaveBeenCalled();
+      const jobRow = await pool.query('SELECT status, attempts, next_attempt_at FROM document_processing_jobs WHERE id = $1', [doc.job.id]);
+      expect(jobRow.rows[0]).toMatchObject({ status: 'retrying', attempts: 1 });
+      expect(jobRow.rows[0].next_attempt_at).not.toBeNull();
       const docRow = await pool.query('SELECT status FROM documents WHERE id = $1', [doc.id]);
-      expect(docRow.rows[0].status).toBe('failed');
+      expect(docRow.rows[0].status).not.toBe('failed');
 
       embedSpy.mockRestore();
       dlqSpy.mockRestore();

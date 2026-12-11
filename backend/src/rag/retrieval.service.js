@@ -13,7 +13,8 @@ const embeddingCache = require('./query-embedding-cache');
 const qdrantService = require('../vector/qdrant.service');
 const chunkRepo = require('../repositories/chunk.repository');
 const { withTenantTransaction } = require('../db/transaction');
-const AppError = require('../utils/AppError');
+const AppError = require('../utils/AppError');
+const usageGuard = require('../ai/usage-guard');
 const logger = require('../observability/logger');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -89,6 +90,7 @@ class RetrievalService {
     } catch (embErr) {
       // Provider details (quota, model, upstream text) stay in the log, never in the response
       logger.warn('Query embedding failed', { error: embErr });
+      if (usageGuard.isQuotaError(embErr)) throw usageGuard.quotaError(); // audit RAG-07
       throw new AppError('Failed to generate query embedding. Please try again shortly.', 503);
     }
 

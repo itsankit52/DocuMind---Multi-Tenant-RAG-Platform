@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { documentApi } from '../api/endpoints';
 import { canWrite, useAuth } from '../context/AuthContext';
-import { downloadDocument, POLL_INTERVAL_MS } from '../hooks/useDocuments';
+import { downloadDocument, MAX_POLL_ERRORS, MAX_POLL_INTERVAL_MS, POLL_INTERVAL_MS } from '../hooks/useDocuments';
 import { Alert, EmptyState, PageHeader, SkeletonRows, StatusBadge } from '../components/Feedback';
 import { Icon } from '../components/Icon';
 import { RenameForm, useUploaderNames } from '../components/DocumentParts';
@@ -32,6 +32,9 @@ export function DocumentDetailsPage() {
   const [busy, setBusy] = useState(null);
   const [editing, setEditing] = useState(false);
   const alive = useRef(true);
+  const pollErrors = useRef(0);
+  const [pollTick, setPollTick] = useState(0);
+  const [pollStopped, setPollStopped] = useState(false);
 
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -44,8 +47,12 @@ export function DocumentDetailsPage() {
       setDoc(d?.document || null);
       setProcessing(p);
       setLoadError(null);
+      pollErrors.current = 0;
+      return true;
     } catch (err) {
       if (alive.current && !silent) setLoadError(err);
+      if (silent) pollErrors.current += 1;
+      return false;
     } finally {
       if (alive.current && !silent) setLoading(false);
     }
@@ -54,16 +61,42 @@ export function DocumentDetailsPage() {
   useEffect(() => {
     alive.current = true;
     setDoc(null);
+    pollErrors.current = 0;
+    setPollStopped(false);
     if (orgId) load();
     return () => { alive.current = false; };
   }, [orgId, load]);
 
-  // Follow processing until the document is ready or failed
+  // Follow processing until the document is ready or failed. Audit FE-12: same policy as the
+  // documents list: back off after a failed poll, retry, stop after MAX_POLL_ERRORS failures
+  // (with a notice), and never poll in a hidden tab (one refresh when it is visible again).
   useEffect(() => {
-    if (!doc || !isDocumentPending(doc.status)) return undefined;
-    const t = setTimeout(() => load({ silent: true }), POLL_INTERVAL_MS);
+    if (!doc || !isDocumentPending(doc.status) || pollStopped) return undefined;
+    const tick = async () => {
+      const ok = await load({ silent: true });
+      if (ok || !alive.current) return; // success: the new `doc` schedules the next poll
+      if (pollErrors.current >= MAX_POLL_ERRORS) setPollStopped(true);
+      else setPollTick(n => n + 1);
+    };
+    if (typeof document !== 'undefined' && document.hidden) {
+      const onVisible = () => {
+        if (document.hidden) return;
+        document.removeEventListener('visibilitychange', onVisible);
+        tick();
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => document.removeEventListener('visibilitychange', onVisible);
+    }
+    const delay = Math.min(POLL_INTERVAL_MS * 2 ** pollErrors.current, MAX_POLL_INTERVAL_MS);
+    const t = setTimeout(tick, delay);
     return () => clearTimeout(t);
-  }, [doc, load]);
+  }, [doc, load, pollTick, pollStopped]);
+
+  const resumePolling = () => {
+    pollErrors.current = 0;
+    setPollStopped(false);
+    load({ silent: true });
+  };
 
   const run = async (label, fn) => {
     setBusy(label);
@@ -131,6 +164,9 @@ export function DocumentDetailsPage() {
       )}
 
       {actionError && <Alert error={actionError} onDismiss={() => setActionError(null)} />}
+      {pollStopped && isDocumentPending(doc.status) && (
+        <Alert message="The processing status could not be refreshed. It is not updating right now." onRetry={resumePolling} />
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <section className="card" aria-labelledby="doc-meta">

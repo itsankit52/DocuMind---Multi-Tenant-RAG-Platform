@@ -121,7 +121,9 @@ function checkWorkerUrl(raw) {
       expect([t, await codeOf(w.pool.query(`SELECT 1 FROM ${t} LIMIT 1`))]).toEqual([t, '42501']);
     }
     expect(await codeOf(w.pool.query('SELECT 1 FROM outbox_events LIMIT 1'))).toBe('ok');
-    expect(await codeOf(w.pool.query('DELETE FROM outbox_events'))).toBe('42501');
+    // DELETE is granted since migration 025 (retention of published events)
+    expect(await codeOf(w.pool.query("DELETE FROM outbox_events WHERE status = 'published' AND published_at < now() - interval '100 years'"))).toBe('ok');
+    expect(await codeOf(w.pool.query('INSERT INTO outbox_events DEFAULT VALUES'))).toBe('42501');
     expect(await codeOf(w.pool.query("SELECT public.invitation_organization_for_token_hash(repeat('a', 64))"))).toBe('42501');
   });
 

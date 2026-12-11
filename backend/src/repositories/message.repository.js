@@ -51,86 +51,68 @@ async function createMessage(client, {
 }
 
 /**
- * Retrieve all messages for a conversation, ordered chronologically.
- * RLS ensures the conversation and its messages belong to the current tenant.
+ * Audit MT-02: RLS isolates organizations, not people, so every read here also requires the
+ * conversation's owner. A caller that forgets the ownership check gets nothing back.
+ */
+function ownerOf(userId) {
+  if (typeof userId !== 'string' || !userId) throw new Error('message reads require the owning userId');
+  return userId;
+}
+const OWNED = 'EXISTS (SELECT 1 FROM conversations cv WHERE cv.id = messages.conversation_id AND cv.user_id = $2)';
+
+/**
+ * Messages of one of the user's conversations, oldest first.
  *
  * @param {object} client
  * @param {string} conversationId
- * @param {object} [opts]
- * @param {number} [opts.limit]  - Max messages to return (for context window)
+ * @param {object} opts
+ * @param {string} opts.userId     - Owner of the conversation (required)
+ * @param {number} [opts.limit]    - Only the N most recent messages (for the context window)
  * @returns {Promise<Array>}
  */
-async function getConversationMessages(client, conversationId, { limit } = {}) {
+async function getConversationMessages(client, conversationId, { limit, userId } = {}) {
+  const owner = ownerOf(userId);
   if (limit && limit > 0) {
     // Return the N most recent messages, but in ascending order for display
     const { rows } = await client.query(
       `SELECT * FROM (
          SELECT * FROM messages
-         WHERE conversation_id = $1
-         ORDER BY created_at DESC
-         LIMIT $2
+         WHERE conversation_id = $1 AND ${OWNED}
+         ORDER BY created_at DESC, id DESC
+         LIMIT $3
        ) sub
-       ORDER BY created_at ASC`,
-      [conversationId, limit],
+       ORDER BY created_at ASC, id ASC`,
+      [conversationId, owner, limit],
     );
     return rows;
   }
 
   const { rows } = await client.query(
     `SELECT * FROM messages
-     WHERE conversation_id = $1
-     ORDER BY created_at ASC`,
-    [conversationId],
+     WHERE conversation_id = $1 AND ${OWNED}
+     ORDER BY created_at ASC, id ASC`,
+    [conversationId, owner],
   );
   return rows;
 }
 
 /**
- * Find a single message by ID within the current tenant context.
+ * The message with this idempotency key in one of the user's conversations, or null.
+ * Used to detect duplicate submissions.
  */
-async function findMessageById(client, messageId) {
-  const { rows } = await client.query(
-    `SELECT * FROM messages WHERE id = $1`,
-    [messageId],
-  );
-  return rows[0] || null;
-}
-
-/**
- * Check if a message with a given idempotency key already exists
- * within this conversation. Used to detect duplicate submissions.
- *
- * @param {object} client
- * @param {string} conversationId
- * @param {string} idempotencyKey
- * @returns {Promise<object|null>} Existing message or null
- */
-async function findByIdempotencyKey(client, conversationId, idempotencyKey) {
+async function findByIdempotencyKey(client, conversationId, idempotencyKey, userId) {
   const { rows } = await client.query(
     `SELECT * FROM messages
-     WHERE conversation_id = $1
-       AND idempotency_key = $2
+     WHERE conversation_id = $1 AND ${OWNED}
+       AND idempotency_key = $3
      LIMIT 1`,
-    [conversationId, idempotencyKey],
+    [conversationId, ownerOf(userId), idempotencyKey],
   );
   return rows[0] || null;
-}
-
-/**
- * Count messages in a conversation (for limit enforcement).
- */
-async function countMessages(client, conversationId) {
-  const { rows } = await client.query(
-    `SELECT count(*)::int AS count FROM messages WHERE conversation_id = $1`,
-    [conversationId],
-  );
-  return rows[0] ? rows[0].count : 0;
 }
 
 module.exports = {
   createMessage,
   getConversationMessages,
-  findMessageById,
   findByIdempotencyKey,
-  countMessages,
 };

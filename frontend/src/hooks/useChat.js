@@ -3,10 +3,13 @@
  * new answers over SSE. The backend is the source of truth; local state only mirrors it
  * and shows in-flight progress.
  *
- * One AbortController per stream. It is aborted on Stop, on conversation switch and on
- * unmount; the backend then cancels generation and saves no answer for that turn. The question
- * itself is already saved when generation starts, so a Retry after a failure or drop sends it
- * again and history then shows it twice (the first without an answer).
+ * One AbortController per stream, aborted only by Stop: the backend then cancels generation and
+ * saves no answer for that turn. Leaving the chat or switching conversation only DETACHES this
+ * hook from the stream (audit FE-06): the request keeps running in the background, so the backend
+ * finishes and saves the answer, which the conversation shows when opened again. Closing or
+ * reloading the tab ends the request, which the backend treats like Stop. The question itself is
+ * already saved when generation starts, so a Retry after a failure or drop sends it again and
+ * history then shows it twice (the first without an answer).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -25,6 +28,8 @@ function fromServer(m) {
     createdAt: m.created_at,
     citations: m.citations || [],
     status: 'complete',
+    // Audit RAG-04: the answer hit the length limit
+    truncated: m.metadata?.finishReason === 'length',
   };
 }
 
@@ -38,6 +43,7 @@ export function useChat(conversationId, { onActivity } = {}) {
   const [loadError, setLoadError] = useState(null);
   const [streaming, setStreaming] = useState(false);
   const controllerRef = useRef(null);
+  const sessionRef = useRef(null); // { detached } of the stream this hook is showing
   const streamingRef = useRef(false);
   const activityRef = useRef(onActivity);
   activityRef.current = onActivity;
@@ -47,7 +53,8 @@ export function useChat(conversationId, { onActivity } = {}) {
   const update = (id, patch) =>
     setMessages(prev => prev.map(m => (m.id === id ? { ...m, ...(typeof patch === 'function' ? patch(m) : patch) } : m)));
 
-  // Load history whenever the conversation changes; abort any in-flight stream/load.
+  // Load history whenever the conversation changes; abort any in-flight load and detach from
+  // any in-flight stream.
   useEffect(() => {
     setMessages([]);
     setConversation(null);
@@ -65,7 +72,9 @@ export function useChat(conversationId, { onActivity } = {}) {
 
     return () => {
       loadController.abort();
-      controllerRef.current?.abort();
+      // Detach, do not abort: the answer is still generated and saved (FE-06)
+      sessionRef.current?.detach();
+      sessionRef.current = null;
       controllerRef.current = null;
       streamingRef.current = false;
       setStreaming(false);
@@ -80,6 +89,13 @@ export function useChat(conversationId, { onActivity } = {}) {
     setStreaming(true);
     const controller = new AbortController();
     controllerRef.current = controller;
+    // detach() (conversation switch / unmount) stops this view from following the stream and
+    // lets send() return at once, while the request itself runs on to the end.
+    const session = { detached: false };
+    const detachedSignal = new Promise((resolve) => {
+      session.detach = () => { session.detached = true; resolve(); };
+    });
+    sessionRef.current = session;
 
     const userId = localId('user');
     const assistantId = localId('assistant');
@@ -95,14 +111,14 @@ export function useChat(conversationId, { onActivity } = {}) {
     let assistantKey = assistantId;
 
     try {
-      await streamChatMessage({
+      const stream = Promise.resolve(streamChatMessage({
         conversationId,
         content,
         documentIds,
         signal: controller.signal,
         idempotencyKey: newKey(),
         onEvent: ({ event, data }) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || session.detached) return;
           if (event === 'start') {
             started = true;
             const serverId = data.userMessageId || userKey;
@@ -114,7 +130,9 @@ export function useChat(conversationId, { onActivity } = {}) {
             update(assistantKey, m => ({ citations: [...m.citations, data] }));
           } else if (event === 'done') {
             const serverId = data.messageId || assistantKey;
-            update(assistantKey, { id: serverId, status: 'complete', createdAt: new Date().toISOString() });
+            update(assistantKey, {
+              id: serverId, status: 'complete', createdAt: new Date().toISOString(), truncated: data.finishReason === 'length',
+            });
             assistantKey = serverId;
           } else if (event === 'error') {
             update(assistantKey, {
@@ -123,8 +141,11 @@ export function useChat(conversationId, { onActivity } = {}) {
             });
           }
         },
-      });
+      }));
+      stream.catch(() => {}); // a detached stream's failure has no view to report to
+      await Promise.race([stream, detachedSignal]);
     } catch (err) {
+      if (session.detached) return true; // this view moved on; nothing to show
       if (err.cancelled) {
         update(assistantKey, { status: 'stopped' });
         if (!started) update(userKey, { status: 'complete' });
@@ -136,10 +157,13 @@ export function useChat(conversationId, { onActivity } = {}) {
         update(assistantKey, { status: 'error', errorMessage: err.message });
       }
     } finally {
-      if (controllerRef.current === controller) controllerRef.current = null;
-      streamingRef.current = false;
-      setStreaming(false);
-      if (started) activityRef.current?.(conversationId);
+      if (!session.detached) {
+        if (controllerRef.current === controller) controllerRef.current = null;
+        if (sessionRef.current === session) sessionRef.current = null;
+        streamingRef.current = false;
+        setStreaming(false);
+        if (started) activityRef.current?.(conversationId);
+      }
     }
     return true;
   }, [conversationId]);

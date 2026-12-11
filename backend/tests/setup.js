@@ -5,7 +5,7 @@
  * ────────────────
  * 1. JWT / cookie secrets: when NODE_ENV=test, env.js deliberately skips dotenv.config() so
  *    that test suites which remove or override specific variables are not contaminated by .env
- *    values. However JWT_ACCESS_SECRET, JWT_REFRESH_SECRET and COOKIE_SECRET must be available
+ *    values. However JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be available
  *    for token signing/verification. Load them from .env only when unset in the shell.
  *
  * 2. APP_BASE_URL isolation: explicitly removed from process.env so that invitation tests which
@@ -38,7 +38,7 @@ const ENV_FILE = path.join(__dirname, '..', '.env');
 
 // ─── 1. Load JWT / cookie secrets from .env when missing ──────────────────────
 
-const SECRETS_TO_LOAD = ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET', 'COOKIE_SECRET'];
+const SECRETS_TO_LOAD = ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'];
 
 function loadSecretsIfMissing() {
   const missing = SECRETS_TO_LOAD.filter(k => !process.env[k]);
@@ -120,3 +120,12 @@ if (!/test/i.test(process.env.QDRANT_COLLECTION || '')) {
   process.env.QDRANT_COLLECTION = 'documind_test_chunks_cf_bge_base_v1';
 }
 delete process.env.QDRANT_LEGACY_COLLECTION;
+
+// ─── 6. Enforce a test-only storage bucket (audit CI-03) ─────────────────────
+//
+// The suites upload and delete objects. Unless the shell already selected a bucket whose name
+// contains "test", use the dedicated test bucket (never a development or production one).
+
+if (!/test/i.test(process.env.MINIO_BUCKET || '')) {
+  process.env.MINIO_BUCKET = 'documind-test';
+}

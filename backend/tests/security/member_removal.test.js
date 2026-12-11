@@ -178,6 +178,19 @@ describe('member audit events', () => {
     expect((await audits(o.orgId, 'MEMBER_ROLE_CHANGE')).map(a => a.metadata)).toEqual([{ email: email(slug, 'viewer'), previousRole: 'viewer', role: 'member' }]);
   });
 
+  // Audit BE-08: the role change and its audit entry commit or roll back together
+  test('if the MEMBER_ROLE_CHANGE entry cannot be written, the role change rolls back', async () => {
+    const slug = 'rm-role-atomic';
+    const o = await h.createOrgWithUsers(slug, ['admin', 'viewer']);
+    const real = auditRepo.log.bind(auditRepo);
+    jest.spyOn(auditRepo, 'log').mockImplementation((entry, db) => (
+      entry.action === 'MEMBER_ROLE_CHANGE' ? Promise.reject(new Error('audit insert failed')) : real(entry, db)));
+    const res = await api(o.users.admin.token).post(`/api/organizations/${o.orgId}/members`).send({ email: email(slug, 'viewer'), role: 'admin' });
+    expect(res.status).toBe(500);
+    expect(await membership(o.orgId, o.users.viewer.id)).toEqual({ role: 'viewer', status: 'active' });
+    jest.restoreAllMocks();
+  });
+
   test('adding an unregistered email returns 404 without echoing the address', async () => {
     const o = await h.createOrgWithUsers('rm-unknown', ['admin']);
     const res = await api(o.users.admin.token).post(`/api/organizations/${o.orgId}/members`).send({ email: 'nobody-here@example.com', role: 'member' });

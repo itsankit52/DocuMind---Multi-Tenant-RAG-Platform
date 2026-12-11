@@ -5,7 +5,7 @@
  * No token, code or identity ever passes through this component.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { authApi } from '../api/endpoints';
 import { sessionNotKeptMessage } from '../api/client';
 
@@ -18,6 +18,21 @@ export function GoogleLogo() {
       <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
     </svg>
   );
+}
+
+/**
+ * Audit FE-15: false only when the server says Google sign-in is not configured. While the answer
+ * is pending, or if the check fails, the button stays (the server still refuses a disabled flow).
+ */
+export function useGoogleSignInAvailable() {
+  const [available, setAvailable] = useState(true);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => authApi.googleStatus())
+      .then(r => { if (live && r?.enabled === false) setAvailable(false); }, () => {});
+    return () => { live = false; };
+  }, []);
+  return available;
 }
 
 export function GoogleSignInButton({ disabled = false }) {

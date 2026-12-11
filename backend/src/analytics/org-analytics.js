@@ -15,10 +15,10 @@ const SQL = {
     SELECT status, count(*)::int AS n, COALESCE(sum(file_size), 0)::bigint AS bytes
       FROM documents WHERE deleted_at IS NULL GROUP BY status`,
   processing: `
-    SELECT count(*) FILTER (WHERE status = 'success')::int AS succeeded,
+    SELECT count(*) FILTER (WHERE status IN ('completed', 'success'))::int AS succeeded,
            count(*) FILTER (WHERE status = 'failed')::int AS failed,
            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM finished_at - started_at))
-             FILTER (WHERE status = 'success' AND started_at IS NOT NULL AND finished_at >= started_at) AS median_seconds
+             FILTER (WHERE status IN ('completed', 'success') AND started_at IS NOT NULL AND finished_at >= started_at) AS median_seconds
       FROM document_processing_jobs WHERE created_at >= now() - make_interval(days => $1)`,
   questionsByDay: `
     SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, count(*)::int AS n

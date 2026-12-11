@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Alert } from "../components/Feedback";
 import { setPendingInvitationFromLink } from "../invitations/invitationToken";
-import { AuthDivider, GoogleSignInButton } from "../components/GoogleSignIn";
+import { AuthDivider, GoogleSignInButton, useGoogleSignInAvailable } from "../components/GoogleSignIn";
 
 // The invitation token is kept only in page memory, so a full-page Google redirect drops it.
 const GOOGLE_INVITE_NOTE =
@@ -11,6 +11,7 @@ const GOOGLE_INVITE_NOTE =
 
 /** "Continue with Google" + "or" divider, shown above the email/password form. */
 function GoogleOption({ forInvite }) {
+  if (!useGoogleSignInAvailable()) return null; // audit FE-15: not configured on the server
   return (
     <>
       <GoogleSignInButton />
@@ -45,7 +46,8 @@ export function AuthCard({ title, children }) {
         >
           DocuMind
         </Link>
-        <h2 className="auth-title">{title}</h2>
+        {/* Audit FE-14: the page title is the page's only top-level heading */}
+        <h1 className="auth-title">{title}</h1>
         {children}
       </div>
     </div>
@@ -133,6 +135,9 @@ export function LoginPage() {
         </button>
       </form>
       <p className="auth-switch">
+        <Link to="/forgot-password">Forgot your password?</Link>
+      </p>
+      <p className="auth-switch">
         No account?{" "}
         <Link to="/register" state={location.state}>
           Create one
@@ -148,17 +153,15 @@ export function RegisterPage() {
   const [form, setForm] = useState({
     fullName: "",
     email: "",
-    password: "",
-    confirm: "",
   });
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [sentTo, setSentTo] = useState(null); // address the confirmation link went to
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  // Audit SEC-02: the password is chosen on the emailed link, so only the mailbox holder sets it.
   const send = () => register({
     email: form.email.trim(),
-    password: form.password,
     fullName: form.fullName.trim(),
   });
 
@@ -166,12 +169,8 @@ export function RegisterPage() {
     e.preventDefault();
     if (submitting) return;
     // UX checks mirroring the backend schema; the backend remains authoritative
-    if (!EMAIL_RE.test(form.email))
+    if (!EMAIL_RE.test(form.email.trim()))
       return setError({ message: "Enter a valid email address." });
-    if (form.password.length < 8)
-      return setError({ message: "Password must be at least 8 characters." });
-    if (form.password !== form.confirm)
-      return setError({ message: "Passwords do not match." });
 
     setSubmitting(true);
     setError(null);
@@ -205,7 +204,7 @@ export function RegisterPage() {
       <AuthCard title="Check your email">
         <p>
           If <strong>{sentTo}</strong> can be used for a new account, we have sent it a link to
-          confirm the address. Open it to finish creating your account, then sign in.
+          confirm the address. Open it to choose your password and finish creating your account.
         </p>
         <p className="muted small">
           The link expires in 24 hours. Check your spam folder if it does not arrive.
@@ -254,30 +253,9 @@ export function RegisterPage() {
           onChange={set("email")}
           required
         />
-        <label className="field-label" htmlFor="reg-password">
-          Password
-        </label>
-        <input
-          id="reg-password"
-          className="input"
-          type="password"
-          autoComplete="new-password"
-          value={form.password}
-          onChange={set("password")}
-          required
-        />
-        <label className="field-label" htmlFor="reg-confirm">
-          Confirm password
-        </label>
-        <input
-          id="reg-confirm"
-          className="input"
-          type="password"
-          autoComplete="new-password"
-          value={form.confirm}
-          onChange={set("confirm")}
-          required
-        />
+        <p className="muted small">
+          We will email you a link. You choose your password when you open it.
+        </p>
         <Alert error={error} />
         <button
           type="submit"
@@ -470,7 +448,10 @@ export function OnboardingPage() {
           <button
             type="button"
             className="btn btn-link"
-            onClick={() => logout().then(() => navigate("/login"))}
+            onClick={() => logout().then(
+              () => navigate("/login"),
+              (err) => setError(err), // FE-05: still signed in; shown in the form's alert
+            )}
           >
             Sign out
           </button>

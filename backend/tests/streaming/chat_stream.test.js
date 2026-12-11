@@ -124,10 +124,31 @@ describe('1. Successful stream: headers, protocol, persistence', () => {
     expect(new Set(cits.map(c => c.chunk_id)).size).toBe(cits.length);
     expect(cits.every(c => c.document_id === docA.id && c.organization_id === orgA.orgId)).toBe(true);
 
+    // Audit RAG-04: history carries the finish reason, so the UI can mark a cut answer after reload
+    const hist = await as(orgA).get(`/api/conversations/${convA}`);
+    const saved = hist.body.data.messages.find(m => m.id === done.messageId);
+    expect(saved.metadata.finishReason).toBe(done.finishReason);
+
     // Audit: started + completed, no per-token records
     await h.waitFor(async () => (await h.auditActions(convA)).some(a => a.action === 'CHAT_STREAM_COMPLETED'));
     const actions = (await h.auditActions(convA)).map(a => a.action).filter(a => a.startsWith('CHAT_STREAM'));
     expect(actions).toEqual(['CHAT_STREAM_STARTED', 'CHAT_STREAM_COMPLETED']);
+  });
+
+  // Audit RAG-01: "the documents do not contain it" cites nothing (no event, no row)
+  it('a no-answer reply is saved and streamed without citations', async () => {
+    const { EMPTY_ANSWER } = require('../../src/ai/providers/cloudflare-llm.provider');
+    jest.spyOn(llmService, 'generateStream').mockImplementation(async ({ onToken }) => {
+      onToken(`"${EMPTY_ANSWER}"`);
+      return { fullAnswer: EMPTY_ANSWER, finishReason: 'stop' };
+    });
+    const res = await as(orgA).stream(streamUrl(convA)).send({ content: 'What is the parking policy for annual leave?' });
+    const events = h.parseSseEvents(res.body);
+    const done = events[events.length - 1];
+    expect(done.event).toBe('done');
+    expect(events.some(e => e.event === 'citation')).toBe(false);
+    const { rows } = await pool.query('SELECT count(*)::int AS n FROM citations WHERE message_id = $1', [done.data.messageId]);
+    expect(rows[0].n).toBe(0);
   });
 
   it('only emits whitelisted fields and leaks no secrets, prompts or internals', async () => {

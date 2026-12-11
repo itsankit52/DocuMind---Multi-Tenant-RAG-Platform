@@ -11,6 +11,7 @@ const authMiddleware = require('../middleware/auth');
 const orgRepo = require('../repositories/org.repository');
 const userRepo = require('../repositories/user.repository');
 const rateLimiter = require('../middleware/rate-limiter');
+const { apiUserRateLimiter } = require('../middleware/user-rate-limit');
 const env = require('../config/env');
 const oauthRepo = require('../repositories/oauth.repository');
 const { setSessionCookies } = require('./session-cookies');
@@ -54,11 +55,15 @@ const refreshRateLimiter = rateLimiter({
   keyGenerator: (req) => `ratelimit:auth:refresh:${req.ip}`,
 });
 
+const passwordSchema = zod.string()
+  .min(8, 'Password must be at least 8 characters long')
+  .max(128, 'Password must be at most 128 characters long');
+
+// No password at sign-up (audit SEC-02): it is chosen on the verification link, so only the
+// mailbox holder can set it. A `password` field sent by an older client is ignored.
 const registerSchema = zod.object({
-  email: zod.string().trim().toLowerCase().email('Please provide a valid email address'),
-  password: zod.string()
-    .min(8, 'Password must be at least 8 characters long')
-    .max(128, 'Password must be at most 128 characters long'),
+  email: zod.string().trim().toLowerCase().max(254, 'Email address is too long')
+    .email('Please provide a valid email address'),
   fullName: zod.string().trim().max(200, 'Full name is too long').optional(),
 });
 
@@ -96,16 +101,20 @@ const verifyEmailRateLimiter = rateLimiter({
   keyGenerator: (req) => `ratelimit:auth:verify-email:${req.ip}`,
 });
 
-const verifyEmailSchema = zod.object({ token: zod.string().min(1).max(100) });
+const verifyEmailSchema = zod.object({ token: zod.string().min(1).max(100), password: passwordSchema });
 
-// Uses a verification link. No session is started: the user signs in with the password they chose.
+// Uses a verification link and sets the password chosen on that page. No session is started:
+// the user then signs in with that password.
 router.post('/verify-email', verifyEmailRateLimiter, async (req, res, next) => {
   try {
     const parseResult = verifyEmailSchema.safeParse(req.body);
     if (!parseResult.success) {
-      return next(new AppError('This verification link is invalid or has expired.', 400));
+      const tokenProblem = parseResult.error.issues.some(i => i.path[0] === 'token');
+      return next(tokenProblem
+        ? new AppError('This verification link is invalid or has expired.', 400)
+        : AppError.fromZod(parseResult.error));
     }
-    const { created, userId } = await emailVerification.verifyEmail(parseResult.data.token);
+    const { created, userId } = await emailVerification.verifyEmail(parseResult.data.token, parseResult.data.password);
     if (created) await securityEvents.record(userId, 'ACCOUNT_CREATED', { req });
     res.status(200).json({ status: 'success', data: { verified: true, created } });
   } catch (err) {
@@ -207,7 +216,7 @@ router.post('/logout', refreshRateLimiter, async (req, res) => {
 });
 
 // Phase 5.6: the signed-in user's own recent authentication events (account page).
-router.get('/security-events', authMiddleware, async (req, res, next) => {
+router.get('/security-events', authMiddleware, apiUserRateLimiter, async (req, res, next) => {
   try {
     const events = await securityEvents.listForUser(req.user.id, req.query.limit);
     res.status(200).json({ status: 'success', data: { events } });
@@ -216,7 +225,7 @@ router.get('/security-events', authMiddleware, async (req, res, next) => {
   }
 });
 
-router.get('/me', authMiddleware, async (req, res, next) => {
+router.get('/me', authMiddleware, apiUserRateLimiter, async (req, res, next) => {
   try {
     const orgs = await orgRepo.findMembershipsByUser(req.user.id);
     const authMethods = await oauthRepo.getAuthMethods(req.user.id);

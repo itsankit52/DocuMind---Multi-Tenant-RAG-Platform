@@ -10,6 +10,8 @@ import { EmptyState, FullPageLoader, LazyLoadBoundary, Spinner } from './compone
 // (RequireRole renders before the chunk is requested, so other roles never download it).
 const InvitePage = lazy(() => import('./pages/InvitePage').then(m => ({ default: m.InvitePage })));
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage').then(m => ({ default: m.VerifyEmailPage })));
+const ForgotPasswordPage = lazy(() => import('./pages/PasswordResetPages').then(m => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import('./pages/PasswordResetPages').then(m => ({ default: m.ResetPasswordPage })));
 const GoogleCompletePage = lazy(() => import('./pages/GoogleCompletePage').then(m => ({ default: m.GoogleCompletePage })));
 const AccountPage = lazy(() => import('./pages/AccountPage').then(m => ({ default: m.AccountPage })));
 const LandingPage = lazy(() => import('./pages/LandingPage').then(m => ({ default: m.LandingPage })));
@@ -35,10 +37,12 @@ export function AppRoutes() {
       <Route element={<PublicOnlyRoute />}>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader />}><ForgotPasswordPage /></Suspense></LazyLoadBoundary>} />
       </Route>
       {/* Public: works signed in or out, with or without an organization */}
       <Route path="/invite" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader label="Loading invitation…" />}><InvitePage /></Suspense></LazyLoadBoundary>} />
       {/* Sign-up confirmation link (Phase 5.2): public, signed in or out */}
+      <Route path="/reset-password" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader />}><ResetPasswordPage /></Suspense></LazyLoadBoundary>} />
       <Route path="/verify-email" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader label="Confirming your email…" />}><VerifyEmailPage /></Suspense></LazyLoadBoundary>} />
       {/* Google callback landing page: public (it loads the session the backend just set) */}
       <Route path="/auth/google/complete" element={<LazyLoadBoundary><Suspense fallback={<FullPageLoader label="Completing Google sign-in…" />}><GoogleCompletePage /></Suspense></LazyLoadBoundary>} />

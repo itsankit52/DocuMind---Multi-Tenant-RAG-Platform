@@ -191,7 +191,7 @@ function createWorkerMaintenance({
   publishTimeoutMs,
   timers,
 } = {}) {
-  const { relayPendingOutbox } = require('../queue/outbox.relay');
+  const { relayPendingOutbox, purgePublishedOutbox } = require('../queue/outbox.relay');
   const { recoverStaleJobs } = require('./job-recovery');
   const { sweepDeletedDocuments } = require('../documents/document-cleanup');
   return createMaintenanceScheduler({
@@ -240,6 +240,26 @@ function createWorkerMaintenance({
         run: async () => sweepDeletedDocuments(),
         onError: (err) => logger.error('Deleted-document cleanup sweep failed', { error: err }),
       },
+      {
+        // Audit DB-03: delete published outbox events after their retention period.
+        name: 'outboxRetention',
+        run: async () => ({ purged: await purgePublishedOutbox() }),
+        onError: (err) => logger.error('Outbox retention purge failed', { error: err }),
+      },
+      {
+        // Audit WRK-02: nothing consumes the dead-letter queue, so say so when it is not empty
+        // (log-based alerting can match this message; the depth is also the queue_depth metric).
+        name: 'deadLetterCheck',
+        run: async () => {
+          const depths = await require('../queue/rabbitmq.service').getQueueDepths();
+          const dlq = depths ? depths.dlq : null;
+          if (dlq > 0) {
+            logger.warn('Dead-letter queue has messages', { event: 'dlq_not_empty', dlq });
+          }
+          return { dlq };
+        },
+        onError: (err) => logger.error('Dead-letter queue check failed', { error: err }),
+      },
     ],
     onRun: ({ reason, durationMs, results }) => {
       const relay = results.outboxRelay;
@@ -253,6 +273,12 @@ function createWorkerMaintenance({
           : null,
         documentCleanup: results.documentCleanup && results.documentCleanup.ok && results.documentCleanup.result
           ? { cleaned: results.documentCleanup.result.cleaned, failed: results.documentCleanup.result.failed }
+          : null,
+        outboxPurged: results.outboxRetention && results.outboxRetention.ok && results.outboxRetention.result
+          ? results.outboxRetention.result.purged
+          : null,
+        deadLetters: results.deadLetterCheck && results.deadLetterCheck.ok && results.deadLetterCheck.result
+          ? results.deadLetterCheck.result.dlq
           : null,
         backlogRemaining: Boolean((relay && relay.ok && relay.result.backlogRemaining)
           || (sweep && sweep.ok && sweep.result.backlogRemaining)),

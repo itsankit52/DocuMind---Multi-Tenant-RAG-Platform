@@ -32,7 +32,8 @@ async function seed(org, { docs, questions }) {
     await pool.query(
       `INSERT INTO document_processing_jobs (document_id, organization_id, stage, status, started_at, finished_at)
        VALUES ($1, $2, 'done', $3, now() - interval '10 seconds', now())`,
-      [d.id, org.orgId, docs[i] === 'ready' ? 'success' : 'failed']);
+      // Audit DB-01: the worker writes 'completed'; 'success' is the legacy value. Both count.
+      [d.id, org.orgId, docs[i] === 'ready' ? (i === 0 ? 'completed' : 'success') : 'failed']);
   }
   const { rows: [c] } = await pool.query(
     "INSERT INTO conversations (organization_id, user_id, title) VALUES ($1, $2, 'private title') RETURNING id", [org.orgId, admin]);

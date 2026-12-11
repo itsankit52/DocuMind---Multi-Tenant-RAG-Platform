@@ -4,26 +4,41 @@ import { Component } from 'react';
 import { documentStatus } from '../utils/format';
 import { Icon } from './Icon';
 
+/** A failed download of a lazy route chunk (browser wording varies; Vite / webpack names). */
+const CHUNK_ERROR_RE = /dynamically imported module|Importing a module script failed|Loading (CSS )?chunk|Unable to preload CSS|ChunkLoadError/i;
+export const isChunkLoadError = (err) => Boolean(err) && (err.name === 'ChunkLoadError' || CHUNK_ERROR_RE.test(String(err.message || '')));
+
 /**
  * Catches a failed lazy-route chunk download (offline, or a deploy replaced the old chunks)
  * and offers a reload. Shows a fixed message only — never the error, its stack or any URL.
+ * Audit FE-15: any other error thrown while rendering the page is not called a connection
+ * problem; it gets its own fixed message.
  */
 export class LazyLoadBoundary extends Component {
   constructor(props) {
     super(props);
-    this.state = { failed: false };
+    this.state = { failed: false, chunk: false };
   }
 
-  static getDerivedStateFromError() {
-    return { failed: true };
+  static getDerivedStateFromError(error) {
+    return { failed: true, chunk: isChunkLoadError(error) };
   }
 
   render() {
     if (!this.state.failed) return this.props.children;
     return (
       <div className="page" role="alert">
-        <h1>This page couldn&apos;t be loaded</h1>
-        <p className="muted">Check your connection, then reload the page.</p>
+        {this.state.chunk ? (
+          <>
+            <h1>This page couldn&apos;t be loaded</h1>
+            <p className="muted">Check your connection, then reload the page.</p>
+          </>
+        ) : (
+          <>
+            <h1>Something went wrong on this page</h1>
+            <p className="muted">Reload the page to try again.</p>
+          </>
+        )}
         <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>Reload</button>
       </div>
     );

@@ -15,18 +15,23 @@ async function authMiddleware(req, res, next) {
   }
 
   try {
-    // Fixed algorithm. Access tokens carry typ 'access' (older ones, valid for at most 15 minutes
-    // after deploy, carry none); a refresh token is never accepted here.
+    // Fixed algorithm, and only access tokens (typ 'access'). Audit BE-12: tokens without typ were
+    // accepted for the 15-minute transition after typ was introduced; that window is long over.
     const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
-    if (decoded.typ !== undefined && decoded.typ !== 'access') throw new Error('wrong token type');
+    if (decoded.typ !== 'access') throw new Error('wrong token type');
     if (typeof decoded.userId !== 'string') throw new Error('malformed token');
-    const user = await userRepo.findById(decoded.userId);
+    const user = await userRepo.findForAuth(decoded.userId);
 
     if (!user || user.status !== 'active') {
       return next(new AppError('The user associated with this token no longer exists or is inactive.', 401));
     }
+    // Audit SEC-04: a password reset or change ends every earlier session at once. iat has
+    // second precision, so a token signed in the same second as the change is still accepted.
+    if (user.password_changed_at && !(decoded.iat >= Math.floor(new Date(user.password_changed_at).getTime() / 1000))) {
+      return next(new AppError('Your session has ended because the password was changed. Please log in again.', 401));
+    }
 
-    req.user = user;
+    req.user = { id: user.id, email: user.email, full_name: user.full_name, status: user.status };
     next();
   } catch (err) {
     // Phase 3.2: a bounded database wait (no free pooled connection, statement or lock timeout)

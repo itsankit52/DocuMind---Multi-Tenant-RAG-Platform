@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { organizationApi } from '../api/endpoints';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { documentApi, organizationApi } from '../api/endpoints';
 import { canManageMembers, canWrite, ROLE_LABELS, useAuth } from '../context/AuthContext';
 import { useDocuments } from '../hooks/useDocuments';
 import { useConversations } from '../hooks/useConversations';
@@ -20,6 +20,11 @@ export function DashboardPage() {
   const location = useLocation();
   // One-time message from a flow that navigated here (e.g. invitation accepted). Text only.
   const [notice, setNotice] = useState(() => (typeof location.state?.notice === 'string' ? location.state.notice : null));
+  const navigate = useNavigate();
+  // Audit FE-15: one-time — drop it from the history entry so a reload does not show it again
+  useEffect(() => {
+    if (location.state?.notice) navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [location.state, location.pathname, location.search, navigate]);
   const orgId = activeOrganization?.organization_id;
   const docs = useDocuments(orgId, { limit: STATS_SAMPLE });
   const convs = useConversations(orgId);
@@ -33,6 +38,7 @@ export function DashboardPage() {
     return acc;
   }, { ready: 0, failed: 0, processing: 0, bytes: 0 });
   const partial = docs.totalCount > docs.documents.length;
+  const exact = useExactStatusCounts(orgId, !docs.loading && partial, docs.totalCount);
   const firstName = user?.fullName?.split(' ')[0];
   const dash = (loading, value) => (loading ? '…' : value);
 
@@ -56,7 +62,7 @@ export function DashboardPage() {
 
       <section className="stat-grid" aria-label="Organization statistics" aria-busy={docs.loading}>
         <Stat icon="fileText" label="Total documents" value={dash(docs.loading, docs.totalCount)}
-          note={docs.loading ? null : statusNote(counts)} />
+          note={docs.loading ? null : statusNote(partial ? (exact || {}) : counts)} />
         <Stat icon="messageSquare" label="Total conversations"
           value={dash(convs.loading, convs.totalCount ?? convs.conversations.length)} />
         {members.visible ? (
@@ -129,10 +135,30 @@ export function DashboardPage() {
 }
 
 function statusNote({ ready, processing, failed }) {
+  if (ready === undefined) return null;
   const parts = [`${ready} ready`];
   if (processing) parts.push(`${processing} processing`);
   if (failed) parts.push(`${failed} failed`);
   return parts.join(' · ');
+}
+
+/**
+ * Audit FE-15: with more documents than the dashboard loads, per-status counts come from the
+ * list endpoint's status filter (one 1-row request each) instead of the newest 100 only.
+ * null until known (or when a request fails: no partial numbers are shown as totals).
+ */
+function useExactStatusCounts(orgId, enabled, totalCount) {
+  const [counts, setCounts] = useState(null);
+  useEffect(() => {
+    setCounts(null);
+    if (!enabled || !orgId) return undefined;
+    let alive = true;
+    const count = (status) => documentApi.list({ page: 1, limit: 1, status }).then(r => r?.pagination?.totalCount ?? 0);
+    Promise.all([count('ready'), count('pending'), count('failed')])
+      .then(([ready, processing, failed]) => alive && setCounts({ ready, processing, failed }), () => {});
+    return () => { alive = false; };
+  }, [orgId, enabled, totalCount]);
+  return counts;
 }
 
 /** Active member count — admins only (the members endpoint is admin-only on the backend). */

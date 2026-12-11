@@ -69,6 +69,17 @@ const requestWithAuth = (token, orgId) => {
   };
 };
 
+// The suite sends ~30 chat messages as the same user within seconds, above the per-user chat
+// limit (CHAT_RATE_LIMIT per minute). Start each test with an empty chat limit so only R1,
+// which exhausts it on purpose, sees a 429.
+const { getRedisClient } = require('../../src/middleware/rate-limiter');
+beforeEach(async () => {
+  const client = getRedisClient();
+  if (!client.isOpen) await client.connect();
+  const keys = await client.keys('ratelimit:chat:*');
+  if (keys.length > 0) await client.del(keys);
+});
+
 // ─────────────────────────────────────────────────────────────────────────────
 // beforeAll — setup infrastructure, users, orgs, documents, embeddings
 // ─────────────────────────────────────────────────────────────────────────────
@@ -136,10 +147,10 @@ beforeAll(async () => {
   await pool.query('INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)', [orgBId, adminBId,  'admin']);
 
   // 7. Generate JWT tokens
-  adminAToken  = jwt.sign({ userId: adminAId  }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-  memberAToken = jwt.sign({ userId: memberAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-  viewerAToken = jwt.sign({ userId: viewerAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-  adminBToken  = jwt.sign({ userId: adminBId  }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+  adminAToken  = jwt.sign({ typ: 'access', userId: adminAId  }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+  memberAToken = jwt.sign({ typ: 'access', userId: memberAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+  viewerAToken = jwt.sign({ typ: 'access', userId: viewerAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+  adminBToken  = jwt.sign({ typ: 'access', userId: adminBId  }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
 
   // 8. Upload + process Org A document so RAG tests have grounded content
   const uploadRes = await requestWithAuth(adminAToken, orgAId)
@@ -322,7 +333,7 @@ describe('B. Conversation Listing', () => {
     )).rows[0].id;
     await pool.query('INSERT INTO memberships (organization_id, user_id, role) VALUES ($1,$2,$3)',
       [emptyOrgId, emptyUserId, 'admin']);
-    const emptyToken = jwt.sign({ userId: emptyUserId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    const emptyToken = jwt.sign({ typ: 'access', userId: emptyUserId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
 
     const res = await supertest(app)
       .get('/api/conversations')
@@ -783,7 +794,7 @@ describe('J. Citation Persistence', () => {
 
     // Verify citations are persisted at DB level via tenant transaction
     const dbCitations = await withTenantTransaction(orgAId, async (client) => {
-      return citationRepo.getCitationsByMessageId(client, assistantMessage.id);
+      return citationRepo.getCitationsByMessageId(client, assistantMessage.id, adminAId);
     });
 
     // API response and DB must agree
@@ -1025,7 +1036,7 @@ describe('M. Organization ID Spoofing', () => {
     expect(msgRes.status).toBe(201);
     // Messages must be stored under orgAId
     const dbMsgs = await withTenantTransaction(orgAId, async (client) => {
-      return messageRepo.getConversationMessages(client, spConvId);
+      return messageRepo.getConversationMessages(client, spConvId, { userId: adminAId });
     });
     for (const msg of dbMsgs) {
       expect(msg.organization_id).toBe(orgAId);
@@ -1227,7 +1238,7 @@ describe('P. LLM Failure Handling', () => {
 
     // CRITICAL: No fake assistant message must be persisted
     const messages = await withTenantTransaction(orgAId, async (client) => {
-      return messageRepo.getConversationMessages(client, llmFailConvId);
+      return messageRepo.getConversationMessages(client, llmFailConvId, { userId: adminAId });
     });
     const assistantMsgs = messages.filter(m => m.role === 'assistant');
     expect(assistantMsgs.length).toBe(0);
@@ -1254,7 +1265,7 @@ describe('P. LLM Failure Handling', () => {
       .send({ content: 'Trigger LLM failure.' });
 
     const messages = await withTenantTransaction(orgAId, async (client) => {
-      return messageRepo.getConversationMessages(client, llmConvId2);
+      return messageRepo.getConversationMessages(client, llmConvId2, { userId: adminAId });
     });
 
     // User message was committed before the LLM call

@@ -13,7 +13,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,8 @@ const require = createRequire(path.join(ROOT, 'backend', 'package.json'));
 const { Client } = require('pg');
 const { createClient } = require('redis');
 const dev = require('dotenv').parse(readFileSync(path.join(ROOT, 'backend', '.env')));
+// Audit PERF-02: the expected schema is whatever backend/migrations ships (was a hardcoded 14)
+const MIGRATIONS = readdirSync(path.join(ROOT, 'backend', 'migrations')).filter((f) => f.endsWith('.sql')).sort();
 const F = JSON.parse(readFileSync(path.join(ROOT, 'docs', 'perf', 'fixtures.json'), 'utf8'));
 
 const args = process.argv.slice(2);
@@ -103,13 +105,13 @@ try {
   await c.end();
   pgOk = i.cl === CLUSTER && !i.rec;
   pgNote = `cluster ${i.cl}, in recovery ${i.rec}`;
-  dbOk = i.db === 'documind_test' && m.n === 14 && m.last === '014_worker_fn_execute_worker_only.sql' && act.n === 0;
+  dbOk = i.db === 'documind_test' && m.n === MIGRATIONS.length && m.last === MIGRATIONS[MIGRATIONS.length - 1] && act.n === 0;
   dbNote = `${i.db}, ${m.n} migrations (${m.last}), other active sessions ${act.n}`;
   fxOk = fx.org === 1 && fx.users === 10 && fx.doc === 1 && fx.conv === 1;
   fxNote = `org ${fx.org}, users ${fx.users}, document ${fx.doc}, conversation ${fx.conv}`;
 } catch (e) { pgNote = `error ${e.code || e.message}`; }
 add('PostgreSQL', `healthy, cluster ${CLUSTER}`, pgNote, pgOk);
-add('Benchmark database', 'documind_test accessible, 14 migrations, idle', dbNote, dbOk);
+add('Benchmark database', `documind_test accessible, ${MIGRATIONS.length} migrations, idle`, dbNote, dbOk);
 add('Benchmark fixtures', 'org + 10 users + document + conversation', fxNote, fxOk);
 
 // 9. Redis DB 15

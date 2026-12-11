@@ -155,4 +155,5 @@ module.exports.getRedisClient = getRedisClient;
 module.exports.routeKey = routeKey;
 module.exports._resetMemoryFallback = () => memoryCounters.clear(); // tests only
 module.exports.UNAVAILABLE_MESSAGE = UNAVAILABLE_MESSAGE;
+module.exports.withTimeout = withTimeout;
 

@@ -32,7 +32,8 @@ const ragService = require('../rag/rag.service');
 const retrievalService = require('../rag/retrieval.service');
 const llmService = require('../llm/llm.service');
 const chatService = require('./chat.service');
-const AppError = require('../utils/AppError');
+const AppError = require('../utils/AppError');
+const usageGuard = require('../ai/usage-guard');
 const { ABORT_CODES, ABORT_MESSAGES } = require('../sse/sse-session');
 const logger = require('../observability/logger');
 const { metrics, safe, secondsSince } = require('../observability/metrics');
@@ -42,53 +43,7 @@ const MAX_IDEMPOTENCY_KEY_LENGTH = 128; // messages.idempotency_key VARCHAR(128)
 const EMPTY_ANSWER_FALLBACK =
   'The provided documents do not contain enough information to answer this question.';
 
-// Fixed client-facing errors. Never include upstream/internal error text.
-const STREAM_ERRORS = Object.freeze({
-  RETRIEVAL_ERROR: 'Unable to search your documents right now. Please try again.',
-  LLM_STREAM_ERROR: 'Unable to generate a response.',
-  RESPONSE_TOO_LARGE: 'The response exceeded the maximum allowed length and was stopped.',
-  PERSISTENCE_ERROR: 'The response could not be saved. Please try again.',
-  INTERNAL_ERROR: 'An unexpected error occurred.',
-});
-
-class StreamFailure extends Error {
-  constructor(code, cause) {
-    super(code);
-    this.code = code;
-    this.cause = cause;
-  }
-}
-
-/** Reject as soon as the signal aborts, even if `promise` itself cannot be cancelled. */
-function raceAbort(promise, signal) {
-  if (!signal) return promise;
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
-      (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
-      (e) => { signal.removeEventListener('abort', onAbort); reject(e); },
-    );
-  });
-}
-
-/** Whole milliseconds since an hrtime.bigint() timestamp. */
-function msSince(start) {
-  return Math.round(Number(process.hrtime.bigint() - start) / 1e6);
-}
-
-function toCitationDto(c) {
-  return {
-    id: c.id,
-    documentId: c.document_id,
-    chunkId: c.chunk_id,
-    documentName: c.document_name,
-    chunkIndex: c.chunk_index,
-    page: c.page_number,
-    relevanceScore: c.relevance_score,
-  };
-}
+const { STREAM_ERRORS, StreamFailure, raceAbort, msSince, toCitationDto } = require('./chat-stream.helpers');
 
 class ChatStreamService {
   /**
@@ -135,14 +90,15 @@ class ChatStreamService {
         }
 
         if (idempotencyKey) {
-          const existing = await messageRepo.findByIdempotencyKey(client, conversationId, idempotencyKey);
+          const existing = await messageRepo.findByIdempotencyKey(client, conversationId, idempotencyKey, userId);
           if (existing) {
-            return { conversation: conv, existingUserMsg: existing, replay: await this._findReplay(client, existing) };
+            return { conversation: conv, existingUserMsg: existing, replay: await this._findReplay(client, existing, userId) };
           }
         }
 
         const history = await messageRepo.getConversationMessages(client, conversationId, {
           limit: env.MAX_CONVERSATION_MESSAGES || 10,
+          userId,
         });
         return { conversation: conv, historyMessages: history };
       },
@@ -253,6 +209,9 @@ class ChatStreamService {
       let grounding;
       const groundingStart = process.hrtime.bigint();
       try {
+        // Audit BE-01: the client may have left during the pre-stream checks; do not start
+        // retrieval (embedding call, quota) for nobody.
+        if (signal && signal.aborted) throw signal.reason;
         grounding = await raceAbort(ragService.prepareGroundedContext({
           organizationId,
           question: prepared.trimmedContent,
@@ -262,7 +221,7 @@ class ChatStreamService {
         }), signal);
       } catch (err) {
         if (signal.aborted) throw err;
-        throw new StreamFailure('RETRIEVAL_ERROR', err);
+        throw new StreamFailure(usageGuard.isQuotaError(err) ? 'AI_QUOTA_EXHAUSTED' : 'RETRIEVAL_ERROR', err);
       }
       safe(() => metrics.chatStreamStageDuration.observe({ stage: 'grounding' }, secondsSince(groundingStart)));
       timing.groundingMs = msSince(groundingStart);
@@ -285,6 +244,9 @@ class ChatStreamService {
     } catch (err) {
       return this._handleFailure(prepared, err, signal, emit);
     }
+
+    // Audit RAG-01: an answer saying the documents do not contain it cites nothing
+    if (ragService.isNoAnswer(accumulated)) sources = [];
 
     // ── Persist ONE assistant message + citations atomically ───────────────
     let assistantMessage;
@@ -383,7 +345,7 @@ class ChatStreamService {
     } catch (err) {
       if (tooLarge) throw new StreamFailure('RESPONSE_TOO_LARGE', err);
       if (signal.aborted) throw signal.reason;
-      throw new StreamFailure('LLM_STREAM_ERROR', err);
+      throw new StreamFailure(usageGuard.isQuotaError(err) ? 'AI_QUOTA_EXHAUSTED' : 'LLM_STREAM_ERROR', err);
     } finally {
       signal.removeEventListener('abort', forwardAbort);
     }
@@ -453,8 +415,8 @@ class ChatStreamService {
   }
 
   /** Find the committed assistant reply paired with an idempotent user message. */
-  async _findReplay(client, userMsg) {
-    const messages = await messageRepo.getConversationMessages(client, userMsg.conversation_id);
+  async _findReplay(client, userMsg, userId) {
+    const messages = await messageRepo.getConversationMessages(client, userMsg.conversation_id, { userId });
     // Streamed replies are linked explicitly; fall back to adjacency for Step 9 messages
     let next = messages.find(m => m.role === 'assistant' && m.metadata && m.metadata.replyTo === userMsg.id);
     if (!next) {
@@ -463,7 +425,7 @@ class ChatStreamService {
       next = candidate && candidate.role === 'assistant' ? candidate : null;
     }
     if (!next) return null;
-    const citations = await citationRepo.getCitationsByMessageId(client, next.id);
+    const citations = await citationRepo.getCitationsByMessageId(client, next.id, userId);
     return { assistantMessage: next, citations };
   }
 

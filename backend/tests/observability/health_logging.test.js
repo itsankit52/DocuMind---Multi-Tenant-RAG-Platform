@@ -77,10 +77,11 @@ describe('Health endpoints', () => {
     expect(Date.now() - started).toBeLessThan(2000);
   });
 
-  test('the real /health/ready answers with all six dependencies', async () => {
+  test('the real /health/ready answers with all six dependencies, the schema check and the worker backlog', async () => {
     const res = await request.get('/health/ready');
     expect([200, 503]).toContain(res.status);
-    expect(Object.keys(res.body.checks).sort()).toEqual(['cloudflare_ai', 'minio', 'postgres', 'qdrant', 'rabbitmq', 'redis']);
+    expect(Object.keys(res.body.checks).sort()).toEqual(['cloudflare_ai', 'minio', 'postgres', 'qdrant', 'rabbitmq', 'redis', 'schema', 'worker_backlog']);
+    expect(res.body.checks.schema).toEqual(expect.objectContaining({ status: 'up', required: true }));
     await require('../../src/queue/rabbitmq.service').close();
   });
 });
@@ -100,8 +101,31 @@ describe('Readiness success cache (B2 / Qdrant)', () => {
     expect(DEFAULT_CHECKS.minio.successCacheMs).toBe(60000);
     expect(DEFAULT_CHECKS.qdrant.successCacheMs).toBe(60000);
     for (const name of ['postgres', 'redis', 'rabbitmq', 'cloudflare_ai']) expect(DEFAULT_CHECKS[name].successCacheMs).toBeUndefined();
-    expect(DEFAULT_CHECKS.minio.required).toBe(true);
-    expect(DEFAULT_CHECKS.qdrant.required).toBe(true);
+    // Audit INF-03: B2 / Qdrant outages degrade readiness instead of failing it.
+    expect(DEFAULT_CHECKS.minio.required).toBe(false);
+    expect(DEFAULT_CHECKS.qdrant.required).toBe(false);
+    expect(DEFAULT_CHECKS.schema.required).toBe(true);
+  });
+
+  test('schema check (INF-02): passes on a migrated database, reports missing migrations', async () => {
+    const { missingMigrations, assertSchemaCurrent, bundledMigrations } = require('../../src/db/schema-check');
+    expect(await missingMigrations(pool)).toEqual([]);
+    const files = [...bundledMigrations(), '999_not_applied.sql'];
+    await expect(assertSchemaCurrent(pool, files)).rejects.toMatchObject({ code: 'SCHEMA_BEHIND', missing: ['999_not_applied.sql'] });
+  });
+
+  test('schema check runs under the API login role (filename column only)', async () => {
+    const { missingMigrations } = require('../../src/db/schema-check');
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL ROLE documind_api');
+      expect(await missingMigrations(client)).toEqual([]);
+      await expect(client.query('SELECT checksum FROM schema_migrations')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
   });
 
   test('a cached success skips the dependency call; other checks still run every probe', async () => {
@@ -127,14 +151,15 @@ describe('Readiness success cache (B2 / Qdrant)', () => {
 
   test('recovery is seen immediately and an expired success is re-checked', async () => {
     let healthy = false;
-    const ext = counted(150, () => healthy);
+    // Audit CI-04: a 1 s window (was 150 ms) so a slow machine cannot outlive it between requests
+    const ext = counted(1000, () => healthy);
     const probe = healthApp({ ext });
     expect((await probe.get('/health/ready')).status).toBe(503);
     healthy = true;
     expect((await probe.get('/health/ready')).status).toBe(200);
     healthy = false;
     expect((await probe.get('/health/ready')).status).toBe(200); // within the success window
-    await sleep(200);
+    await sleep(1100);
     expect((await probe.get('/health/ready')).status).toBe(503);
     expect(ext.runs).toBe(3);
   });

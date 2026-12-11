@@ -74,7 +74,7 @@ export function DocumentsPage() {
       {actionError && <Alert error={actionError} onDismiss={() => setActionError(null)} />}
       {docs.error && <Alert error={docs.error} onRetry={() => docs.reload()} />}
 
-      {(docs.documents.length > 0 || filtering) && (
+      {(docs.documents.length > 0 || filtering || sort !== 'newest') && (
         <div className="toolbar" role="search" aria-label="Filter documents">
           <span className="search-input">
             <Icon name="search" />

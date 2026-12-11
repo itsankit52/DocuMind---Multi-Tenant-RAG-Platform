@@ -99,9 +99,9 @@ describe('Step 8 — RAG Retrieval + LLM (Cloudflare Workers AI) Integration Tes
     await pool.query('INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, $3)', [orgBId, adminBId, 'admin']);
 
     // Tokens
-    adminAToken = jwt.sign({ userId: adminAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    memberAToken = jwt.sign({ userId: memberAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    adminBToken = jwt.sign({ userId: adminBId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    adminAToken = jwt.sign({ typ: 'access', userId: adminAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    memberAToken = jwt.sign({ typ: 'access', userId: memberAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    adminBToken = jwt.sign({ typ: 'access', userId: adminBId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
 
     // Ingest and process Org A Document
     const uploadResA = await requestWithAuth(adminAToken, orgAId)

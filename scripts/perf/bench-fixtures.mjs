@@ -235,12 +235,12 @@ async function create() {
     await call('POST', '/api/auth/register', {
       json: {
         email,
-        password,
         fullName: `Bench User ${i}`,
       },
     });
+    // The password is chosen on the verification link (audit SEC-02).
     await call('POST', '/api/auth/verify-email', {
-      json: { token: await verificationToken(email) },
+      json: { token: await verificationToken(email), password },
     });
 
     const jar = {};

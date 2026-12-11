@@ -277,7 +277,8 @@ describe('Real broker (isolated test queues)', () => {
     expect(redeliveries[0]).toEqual({ probe: 'p1', redelivered: true }); // unacked delivery was recoverable
 
     release(); // the old handler finishes and tries to ack its old delivery tag
-    await sleep(500);
+    await waitFor(() => staleAckResult !== undefined, 10000, 'stale ack attempted'); // audit CI-04
+    await sleep(500); // a 406 channel close would arrive asynchronously
     expect(staleAckResult).toBe(false);
     expect(newAck).toHaveBeenCalledTimes(1); // only the new handler's own ack
     expect(newChannelClosed).toBe(false); // no 406 PRECONDITION_FAILED

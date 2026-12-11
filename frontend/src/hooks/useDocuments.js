@@ -15,8 +15,8 @@ import { isDocumentPending } from '../utils/format';
 import { hasMorePages, mergeById } from '../utils/pagination';
 
 export const POLL_INTERVAL_MS = 3000;
-const MAX_POLL_INTERVAL_MS = 15000;
-const MAX_POLL_ERRORS = 5;
+export const MAX_POLL_INTERVAL_MS = 15000;
+export const MAX_POLL_ERRORS = 5;
 
 export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL_INTERVAL_MS, filters } = {}) {
   // Phase 5.1: search/filter/sort run on the server; a change reloads from the first page.
@@ -31,11 +31,16 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
   const timer = useRef(null);
   const pollErrors = useRef(0);
   const active = useRef(true);
-  const requestSeq = useRef(0);
+  // Audit FE-11: separate sequences. contextSeq changes with the organization / filters and
+  // discards everything in flight; loadSeq orders reloads and poll ticks among themselves only,
+  // so a poll tick no longer discards a "Load more" that is still in flight.
+  const contextSeq = useRef(0);
+  const loadSeq = useRef(0);
   const pagesLoaded = useRef(1);
   const loadingMoreRef = useRef(false);
   const docsRef = useRef(documents);
   docsRef.current = documents;
+  const listOrg = useRef(undefined); // organization whose rows `documents` holds
 
   const clearTimer = () => {
     if (timer.current) clearTimeout(timer.current);
@@ -43,14 +48,17 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
   };
 
   const load = useCallback(async ({ silent = false } = {}) => {
-    const seq = ++requestSeq.current;
+    const ctx = contextSeq.current;
+    const seq = ++loadSeq.current;
+    const current = () => active.current && ctx === contextSeq.current && seq === loadSeq.current;
     if (!silent) setLoading(true);
     try {
       const pages = pagesLoaded.current;
       const results = await Promise.all(
         Array.from({ length: pages }, (_, i) => documentApi.list({ page: i + 1, limit, ...query })),
       );
-      if (!active.current || seq !== requestSeq.current) return null;
+      // A page appended meanwhile is not in these results: keep the list as it is
+      if (!current() || pages !== pagesLoaded.current) return null;
       const docs = mergeById([], results.flatMap(r => r?.documents || []));
       const last = results[results.length - 1];
       const total = last?.pagination?.totalCount ?? docs.length;
@@ -63,27 +71,28 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
       pollErrors.current = 0;
       return docs;
     } catch (err) {
-      if (!active.current || seq !== requestSeq.current) return null;
+      if (!current()) return null;
       pollErrors.current += 1;
       // Phase 4.8: background polling stops after MAX_POLL_ERRORS failures; say so instead of
       // leaving documents silently stuck in "Processing".
       if (!silent || pollErrors.current >= MAX_POLL_ERRORS) setError(err);
       return null;
     } finally {
-      if (active.current && seq === requestSeq.current && !silent) setLoading(false);
+      if (current() && !silent) setLoading(false);
     }
   }, [limit, query]);
 
-  /** Append the next page. Superseded (reload / org switch) responses are discarded. */
+  /** Append the next page. Responses for a previous organization or filter are discarded. */
   const loadMore = useCallback(async () => {
     if (loadingMoreRef.current) return;
     loadingMoreRef.current = true;
-    const seq = ++requestSeq.current;
+    const ctx = contextSeq.current;
+    const current = () => active.current && ctx === contextSeq.current;
     const page = pagesLoaded.current + 1;
     setLoadingMore(true);
     try {
       const result = await documentApi.list({ page, limit, ...query });
-      if (!active.current || seq !== requestSeq.current) return;
+      if (!current()) return;
       const next = result?.documents || [];
       pagesLoaded.current = page;
       setDocuments(prev => mergeById(prev, next));
@@ -94,12 +103,10 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
       }));
       setError(null);
     } catch (err) {
-      if (active.current && seq === requestSeq.current) setError(err);
+      if (current()) setError(err);
     } finally {
       loadingMoreRef.current = false;
       if (active.current) setLoadingMore(false);
-      // This request superseded any in-flight reload, whose own finally will not clear `loading`
-      if (active.current && seq === requestSeq.current) setLoading(false);
     }
   }, [limit, query]);
 
@@ -131,13 +138,19 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
 
   useEffect(() => {
     active.current = true;
-    // Never show the previous organization's documents while the new list loads
-    requestSeq.current += 1;
+    contextSeq.current += 1; // any response still in flight is for the old org or filters
     pagesLoaded.current = 1;
     pollErrors.current = 0;
-    setDocuments([]);
-    setTotalCount(0);
-    setHasMore(false);
+    // Never show the previous organization's documents while the new list loads. A filter or
+    // sort change (which also re-runs this effect, through `load`) keeps the current rows until
+    // the new first page arrives (audit FE-07): emptying them unmounted the toolbar, losing
+    // keyboard focus, and flashed "0 documents".
+    if (listOrg.current !== organizationId) {
+      listOrg.current = organizationId;
+      setDocuments([]);
+      setTotalCount(0);
+      setHasMore(false);
+    }
     setError(null);
     if (organizationId) load();
     return () => {
@@ -146,10 +159,16 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     };
   }, [organizationId, load]);
 
-  const upload = useCallback(async (file, onProgress) => {
-    const result = await documentApi.upload(file, { onProgress });
-    await load({ silent: true });
-    return result?.document;
+  const upload = useCallback(async (file, onProgress, signal) => {
+    try {
+      const result = await documentApi.upload(file, { onProgress, signal });
+      await load({ silent: true });
+      return result?.document;
+    } catch (err) {
+      // Audit FE-09: a cancelled upload may already have reached the server; show what it kept
+      if (signal?.aborted) load({ silent: true }).catch(() => {});
+      throw err;
+    }
   }, [load]);
 
   const rename = useCallback(async (id, filename) => {
@@ -183,7 +202,7 @@ export async function downloadDocument(doc) {
   try {
     const a = document.createElement('a');
     a.href = url;
-    a.download = doc.original_name || doc.filename || 'document';
+    a.download = doc.filename || doc.original_name || 'document'; // the current (possibly renamed) name, audit FE-15
     document.body.appendChild(a);
     a.click();
     a.remove();

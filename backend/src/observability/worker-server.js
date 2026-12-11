@@ -18,7 +18,7 @@ const http = require('http');
 const env = require('../config/env');
 const logger = require('./logger');
 const { register, metrics: m, safe } = require('./metrics');
-const { isPrivateAddress, tokenMatches } = require('./http');
+const { metricsAllowed } = require('./http');
 const { withTimeout } = require('./health');
 
 const READY_FAILURE_LOG_INTERVAL_MS = 60000;
@@ -101,10 +101,7 @@ function createWorkerServer({
 
       if (path === '/metrics') {
         if (!env.METRICS_ENABLED) return send(res, 404, { status: 'fail', message: 'Not found' });
-        const allowed = env.METRICS_TOKEN
-          ? tokenMatches(req.headers.authorization, env.METRICS_TOKEN)
-          : isPrivateAddress(req.socket && req.socket.remoteAddress);
-        if (!allowed) return send(res, 403, { status: 'fail', message: 'Forbidden' });
+        if (!metricsAllowed(req)) return send(res, 403, { status: 'fail', message: 'Forbidden' });
         return send(res, 200, await register.metrics(), register.contentType);
       }
 

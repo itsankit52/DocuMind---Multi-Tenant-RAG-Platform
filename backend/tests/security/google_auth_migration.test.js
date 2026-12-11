@@ -344,10 +344,10 @@ describe('7. No RLS on oauth_accounts', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 8. documind_app privilege check
-//    Verifies the role holds exactly the privileges granted in the migration.
+//    Migration 009 granted DML; migration 022 (audit MT-01) revoked all of it.
 // ─────────────────────────────────────────────────────────────────────────────
 describe('8. documind_app privileges on oauth_accounts', () => {
-  test('documind_app has SELECT, INSERT, UPDATE (DELETE revoked by migration 016) on oauth_accounts', async () => {
+  test('documind_app holds no privileges on oauth_accounts (migration 022)', async () => {
     // Only run this check if the role exists (dev + production databases have it;
     // a bare test database that skipped migration 002 would not).
     const { rows: roleExists } = await pool.query(
@@ -367,17 +367,9 @@ describe('8. documind_app privileges on oauth_accounts', () => {
        ORDER BY privilege_type`,
     );
 
-    const granted = rows.map(r => r.privilege_type);
-    // Must have exactly the four DML privileges (migration 008 revoked TRUNCATE/TRIGGER/REFERENCES)
-    expect(granted).toContain('SELECT');
-    expect(granted).toContain('INSERT');
-    expect(granted).toContain('UPDATE');
-    // Nothing deletes OAuth links (unlinking is not offered); migration 016 revoked DELETE
-    expect(granted).not.toContain('DELETE');
-    // Must NOT hold TRUNCATE, TRIGGER, or REFERENCES
-    expect(granted).not.toContain('TRUNCATE');
-    expect(granted).not.toContain('TRIGGER');
-    expect(granted).not.toContain('REFERENCES');
+    // Audit MT-01 (migration 022): the RLS-bound tenant role has no access to OAuth links at
+    // all; the Google flow runs as the API login role (oauth.repository.js).
+    expect(rows.map(r => r.privilege_type)).toEqual([]);
   });
 });
 

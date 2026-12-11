@@ -77,13 +77,19 @@ async function rotate(token) {
       [hashOf(decoded.jti), REUSE_GRACE_MS / 1000],
     );
     if (!row || row.user_id !== decoded.userId || row.expired) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
       throw new RefreshTokenError('invalid');
     }
     if (row.revoked_at) {
-      // Rotated moments ago by a concurrent request: hand out another successor. Revoked by
-      // logout / reuse detection (no successor), or replayed later: revoke the whole family.
-      if (!(row.replaced_by && row.within_grace)) {
+      // Rotated moments ago by a concurrent request: hand out another successor, but only while
+      // the family is still live (audit SEC-03): logout and reuse detection revoke every live
+      // token of the family, and a rotated token must not revive it inside the grace window.
+      // Revoked by logout / reuse detection (no successor), or replayed later: revoke the family.
+      const familyLive = row.replaced_by && row.within_grace && (await client.query(
+        'SELECT 1 FROM refresh_tokens WHERE family_id = $1 AND revoked_at IS NULL AND expires_at > now() LIMIT 1',
+        [row.family_id],
+      )).rowCount > 0;
+      if (!familyLive) {
         await client.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [row.family_id]);
         await client.query('COMMIT');
         const reused = new RefreshTokenError('reused');

@@ -50,8 +50,11 @@ describe('Validation and error handling', () => {
     const res = await request.post('/api/auth/register').send({ email: 'not-an-email', password: 'short' });
     expect(res.status).toBe(400);
     expect(res.body.message).toContain('Please provide a valid email address');
-    expect(res.body.message).toContain('Password must be at least 8 characters long');
     expect(res.body.message).not.toMatch(/Cannot read properties/);
+    // SEC-02: the password is chosen on the verification link and validated there.
+    const verify = await request.post('/api/auth/verify-email').send({ token: 'abc', password: 'short' });
+    expect(verify.status).toBe(400);
+    expect(verify.body.message).toContain('Password must be at least 8 characters long');
   });
 
   test('login with invalid body returns 400 with a validation message', async () => {
@@ -61,8 +64,8 @@ describe('Validation and error handling', () => {
   });
 
   test('over-long passwords are rejected before hashing', async () => {
-    const res = await request.post('/api/auth/register')
-      .send({ email: 'long@documind.test', password: 'a'.repeat(129) });
+    const res = await request.post('/api/auth/verify-email')
+      .send({ token: 'abc', password: 'a'.repeat(129) });
     expect(res.status).toBe(400);
     expect(res.body.message).toContain('at most 128');
   });

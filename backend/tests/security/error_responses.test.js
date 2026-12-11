@@ -37,7 +37,7 @@ const INTERNALS = [
 const NEVER = [
   TOKEN, TOKEN_HASH, SECRETS.password, SECRETS.jwt, 'f8-db-pass-synthetic', 'f8-redis-pass-synthetic',
   'alice@example.com', 'Key (email)', env.DATABASE_URL, env.REDIS_URL, env.JWT_ACCESS_SECRET,
-  env.JWT_REFRESH_SECRET, env.COOKIE_SECRET,
+  env.JWT_REFRESH_SECRET,
 ];
 
 function pgError() {
@@ -189,11 +189,11 @@ describe('explicit development diagnostics', () => {
 
   test('configured secret values are scrubbed verbatim from messages and stacks', async () => {
     const app = express();
-    app.get('/leak', () => { throw new Error(`cfg ${env.DATABASE_URL} ${env.REDIS_URL} ${env.JWT_ACCESS_SECRET} ${env.COOKIE_SECRET}`); });
+    app.get('/leak', () => { throw new Error(`cfg ${env.DATABASE_URL} ${env.REDIS_URL} ${env.JWT_ACCESS_SECRET} ${env.JWT_REFRESH_SECRET}`); });
     app.use(createErrorHandler({ developmentDiagnostics: true }));
     const res = await supertest(app).get('/leak');
     expect(res.body.message).toMatch(/^cfg /);
-    expectNone(res, [env.DATABASE_URL, env.REDIS_URL, env.JWT_ACCESS_SECRET, env.COOKIE_SECRET]);
+    expectNone(res, [env.DATABASE_URL, env.REDIS_URL, env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET]);
   });
 
   test('a malformed JSON body (raw request body) is never serialized', async () => {

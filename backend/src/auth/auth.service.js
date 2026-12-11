@@ -49,7 +49,9 @@ class AuthService {
       : await this.verifyPassword(await dummyHash(), password).then(() => false, () => false);
     if (!isValid || user.status !== 'active') {
       // Recorded only for an existing account; the response stays identical to an unknown email.
-      if (!isValid) await securityEvents.record(user.id, 'LOGIN_FAILED', { req });
+      // Audit SEC-10: not awaited, so the extra write does not make this answer slower than the
+      // unknown-email one (record() never rejects: it logs its own failures).
+      if (!isValid) void securityEvents.record(user.id, 'LOGIN_FAILED', { req });
       throw new AppError('Invalid credentials', 401);
     }
 
@@ -69,7 +71,8 @@ AuthService.prototype.verifyCurrentPassword = async function verifyCurrentPasswo
   const ok = hash
     ? await this.verifyPassword(hash, password).catch(() => false)
     : await this.verifyPassword(await dummyHash(), password).then(() => false, () => false);
-  if (!ok) throw new AppError('Incorrect password.', 401);
+  // Audit FE-08: the code tells the client this 401 is about the password, not the session.
+  if (!ok) throw new AppError('Incorrect password.', 401, 'INCORRECT_PASSWORD');
 };
 
 module.exports = new AuthService();

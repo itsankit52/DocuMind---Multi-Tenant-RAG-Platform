@@ -156,11 +156,14 @@ describe('JWT hardening (phase A)', () => {
   test('unsigned (alg none) and other-algorithm tokens are rejected', async () => {
     const none = `${Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ userId: org.users.admin.id })).toString('base64url')}.`;
     expect((await request.get('/api/auth/me').set('Authorization', `Bearer ${none}`)).status).toBe(401);
-    const hs512 = jwt.sign({ userId: org.users.admin.id }, env.JWT_ACCESS_SECRET, { algorithm: 'HS512' });
+    const hs512 = jwt.sign({ typ: 'access', userId: org.users.admin.id }, env.JWT_ACCESS_SECRET, { algorithm: 'HS512' });
     expect((await request.get('/api/auth/me').set('Authorization', `Bearer ${hs512}`)).status).toBe(401);
   });
 
-  test('access tokens issued before typ existed keep working until they expire', async () => {
+  // Audit BE-12: the transition for tokens issued before typ existed is over
+  test('an access token without typ is refused; the same token with typ access is accepted', async () => {
+    const noTyp = jwt.sign({ userId: org.users.admin.id }, env.JWT_ACCESS_SECRET, { expiresIn: '5m' });
+    expect((await request.get('/api/auth/me').set('Authorization', `Bearer ${noTyp}`)).status).toBe(401);
     expect((await request.get('/api/auth/me').set('Authorization', `Bearer ${org.users.admin.token}`)).status).toBe(200);
   });
 });
@@ -208,6 +211,24 @@ describe('refresh-token rotation (phase C)', () => {
     const out = await request.post('/api/auth/logout').set('Cookie', `refreshToken=${encodeURIComponent(rt)}`);
     expect(out.status).toBe(200);
     expect((await refresh(rt)).status).toBe(401);
+  });
+
+  test('a rotated token cannot revive the session inside the grace window after logout (SEC-03)', async () => {
+    const { refresh: first } = await login();
+    const second = cookieValue(await refresh(first), 'refreshToken');
+    expect((await request.post('/api/auth/logout').set('Cookie', `refreshToken=${encodeURIComponent(second)}`)).status).toBe(200);
+    expect((await refresh(first)).status).toBe(401); // still inside the 30 s grace window
+    const { rows } = await pool.query('SELECT count(*)::int AS live FROM refresh_tokens WHERE family_id = $1 AND revoked_at IS NULL', [jwt.decode(first).fam]);
+    expect(rows[0].live).toBe(0);
+  });
+
+  test('a rotated token cannot revive a family revoked by reuse detection', async () => {
+    const { refresh: first } = await login();
+    const second = cookieValue(await refresh(first), 'refreshToken');
+    // Reuse detected elsewhere in the family: every live token is revoked
+    await pool.query('UPDATE refresh_tokens SET revoked_at = now() WHERE family_id = $1 AND revoked_at IS NULL', [jwt.decode(first).fam]);
+    expect((await refresh(first)).status).toBe(401);
+    expect((await refresh(second)).status).toBe(401);
   });
 
   test('logout without a (valid) token still succeeds', async () => {

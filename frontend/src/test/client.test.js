@@ -68,6 +68,30 @@ describe('HTTP client', () => {
     expect(expired).toHaveBeenCalledTimes(1);
   });
 
+  // Audit FE-08: a wrong re-entered password must not look like an expired session.
+  it('a 401 with code INCORRECT_PASSWORD is not refreshed and reads "Incorrect password."', async () => {
+    const expired = vi.fn();
+    setSessionExpiredHandler(expired);
+    const calls = stubAdapter(() => ({ status: 401, data: { message: 'Incorrect password.', code: 'INCORRECT_PASSWORD' } }));
+    const err = await http.post('/auth/google/link', { password: 'x' }).catch(e => e);
+    expect(err).toMatchObject({ status: 401, code: 'INCORRECT_PASSWORD', message: 'Incorrect password.' });
+    expect(calls.map(c => c.url)).toEqual(['/auth/google/link']);
+    expect(expired).not.toHaveBeenCalled();
+  });
+
+  it('an expired access token on a password check is refreshed, then the check runs again', async () => {
+    const calls = stubAdapter((config) => {
+      if (config.url === '/auth/refresh') return { status: 200 };
+      const retried = calls.filter(c => c.url === '/auth/password/change').length > 1;
+      return retried
+        ? { status: 401, data: { message: 'Incorrect password.', code: 'INCORRECT_PASSWORD' } }
+        : { status: 401, data: { message: 'Invalid or expired token. Please log in again.' } };
+    });
+    const err = await http.post('/auth/password/change', {}).catch(e => e);
+    expect(err).toMatchObject({ status: 401, message: 'Incorrect password.' });
+    expect(calls.map(c => c.url)).toEqual(['/auth/password/change', '/auth/refresh', '/auth/password/change']);
+  });
+
   it('normalizes server errors without leaking internals', async () => {
     stubAdapter(() => ({ status: 500, data: { message: 'relation "documents" does not exist', stack: 'Error\n at db.js:1' } }));
     const err = await http.get('/documents').catch(e => e);

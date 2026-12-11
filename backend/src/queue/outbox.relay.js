@@ -45,25 +45,24 @@ async function relayPendingOutbox({ limit = 50, minAgeSeconds = 30, publishTimeo
   }
 }
 
+/** Published events are kept this long (debugging a delivery), then deleted (audit DB-03). */
+const PUBLISHED_RETENTION_DAYS = 7;
+
 /**
- * Starts a periodic relay loop. Returns a stop() function.
+ * Delete up to `limit` published events older than `olderThanDays`. Pending and failed events are
+ * never deleted. Returns the number deleted.
  */
-function startOutboxRelay({ intervalMs = 15000, ...options } = {}) {
-  let running = false;
-  const timer = setInterval(async () => {
-    if (running) return;
-    running = true;
-    try {
-      const count = await relayPendingOutbox(options);
-      if (count > 0) console.log(`Outbox relay: republished ${count} pending event(s)`);
-    } catch (err) {
-      console.error('Outbox relay run failed:', err.message);
-    } finally {
-      running = false;
-    }
-  }, intervalMs);
-  if (timer.unref) timer.unref();
-  return () => clearInterval(timer);
+async function purgePublishedOutbox({ olderThanDays = PUBLISHED_RETENTION_DAYS, limit = 500 } = {}) {
+  const { rowCount } = await pool.query(
+    `DELETE FROM outbox_events
+      WHERE id IN (SELECT id FROM outbox_events
+                    WHERE status = 'published' AND published_at < now() - make_interval(days => $1)
+                    ORDER BY published_at
+                    LIMIT $2)`,
+    [olderThanDays, limit],
+  );
+  return rowCount;
 }
 
-module.exports = { relayPendingOutbox, startOutboxRelay, PUBLISH_TIMEOUT_MS };
+// The relay runs from the worker's maintenance scheduler (src/workers/maintenance-scheduler.js).
+module.exports = { relayPendingOutbox, purgePublishedOutbox, PUBLISH_TIMEOUT_MS, PUBLISHED_RETENTION_DAYS };

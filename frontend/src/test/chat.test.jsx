@@ -53,13 +53,16 @@ describe('Conversation sidebar', () => {
     expect(await screen.findByText('No conversations yet')).toBeInTheDocument();
   });
 
-  it('creates a conversation and opens it', async () => {
-    conversationApi.create.mockResolvedValue({ conversation: conv('c3', 'New conversation') });
-    renderApp('/chat');
+  it('New opens a blank conversation without creating an empty one (audit FE-15)', async () => {
+    renderApp('/chat/c1');
     const user = userEvent.setup();
-    await user.click(await screen.findByRole('button', { name: 'New' }));
-    await waitFor(() => expect(conversationApi.get).toHaveBeenCalledWith('c3', expect.anything()));
-    expect(await screen.findByRole('link', { name: /New conversation/ })).toHaveAttribute('aria-current', 'page');
+    await screen.findByText('What is the leave policy?');
+    await user.click(screen.getByRole('button', { name: 'New' }));
+    expect(await screen.findByRole('heading', { level: 1, name: 'New conversation' })).toBeInTheDocument();
+    expect(screen.queryByText('What is the leave policy?')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'New' }));
+    expect(conversationApi.create).not.toHaveBeenCalled();
+    expect(await readyComposer()).toBeInTheDocument();
   });
 
   it('selecting a conversation loads its messages', async () => {
@@ -107,7 +110,7 @@ describe('Chat', () => {
     renderApp('/chat/c1');
     expect(await screen.findByText('What is the leave policy?')).toBeInTheDocument();
     expect(screen.getByText('24 days').tagName).toBe('STRONG');
-    const sources = screen.getByLabelText('Sources');
+    const sources = screen.getByLabelText('Sources consulted');
     expect(within(sources).getByText('hr-policy.pdf')).toBeInTheDocument();
     expect(within(sources).getByText(/Page 3 · Section 2 · 82% match/)).toBeInTheDocument();
   });
@@ -132,14 +135,76 @@ describe('Chat', () => {
     // partial answer is visible before the stream completes
     expect(await screen.findByText('Health cover')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Stop generating' })).toBeInTheDocument();
-    expect(screen.queryByLabelText('Sources')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Sources consulted')).not.toBeInTheDocument();
 
     gate.resolve();
     expect(await screen.findByText('Health coverage is included.')).toBeInTheDocument();
-    expect(within(screen.getByLabelText('Sources')).getByText('benefits.pdf')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Sources consulted')).getByText('benefits.pdf')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
     expect(streamChatMessage).toHaveBeenCalledTimes(1);
     expect(streamChatMessage.mock.calls[0][0]).toMatchObject({ conversationId: 'c2', content: 'Is health insurance included?' });
+  });
+
+  it('sending scrolls to the new message even after the user scrolled up; the server id swap does not (audit FE-13)', async () => {
+    const gate = deferred();
+    streamChatMessage.mockImplementation(async ({ onEvent }) => {
+      await gate.promise;
+      onEvent({ event: 'start', data: { conversationId: 'c1', userMessageId: 'u9' } });
+      onEvent({ event: 'token', data: { text: 'More text.' } });
+      const done = { event: 'done', data: { conversationId: 'c1', messageId: 'a9', finishReason: 'stop' } };
+      onEvent(done);
+      return done;
+    });
+    const { container } = renderApp('/chat/c1');
+    const box = await readyComposer();
+    const list = container.querySelector('.message-list');
+    // jsdom has no layout: a 1000 px tall list in a 200 px window, scrolled to the top
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 1000 });
+    Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => 200 });
+    list.scrollTop = 0;
+    list.dispatchEvent(new Event('scroll'));
+
+    const user = userEvent.setup();
+    await user.type(box, 'And sick leave?{Enter}');
+    await screen.findByText('And sick leave?');
+    await waitFor(() => expect(list.scrollTop).toBe(1000));
+
+    // the reader scrolls up while the answer streams; the stream start (temp id -> server id) must not pull them down
+    list.scrollTop = 0;
+    list.dispatchEvent(new Event('scroll'));
+    gate.resolve();
+    expect(await screen.findByText('More text.')).toBeInTheDocument();
+    expect(list.scrollTop).toBe(0);
+  });
+
+  // Audit RAG-04: an answer that hit the token limit says so, live and after a reload
+  it('marks an answer that reached the length limit', async () => {
+    streamChatMessage.mockImplementation(async ({ onEvent }) => {
+      onEvent({ event: 'start', data: { conversationId: 'c2', userMessageId: 'u9' } });
+      onEvent({ event: 'token', data: { text: 'The first three steps are' } });
+      const done = { event: 'done', data: { conversationId: 'c2', messageId: 'a9', finishReason: 'length' } };
+      onEvent(done);
+      return done;
+    });
+    renderApp('/chat/c2');
+    const user = userEvent.setup();
+    await user.type(await readyComposer(), 'List every step{Enter}');
+    expect(await screen.findByText(/reached the length limit/)).toBeInTheDocument();
+  });
+
+  it('marks a cut answer from history, and not a complete one', async () => {
+    conversationApi.get.mockResolvedValue({
+      conversation: conv('c1', 'Leave policy'),
+      messages: [
+        { id: 'm1', role: 'user', content: 'Q1', created_at: '2026-09-20T10:00:00Z', citations: [] },
+        { id: 'm2', role: 'assistant', content: 'Cut answer', created_at: '2026-09-20T10:00:05Z', citations: [], metadata: { finishReason: 'length' } },
+        { id: 'm3', role: 'user', content: 'Q2', created_at: '2026-09-20T10:01:00Z', citations: [] },
+        { id: 'm4', role: 'assistant', content: 'Whole answer', created_at: '2026-09-20T10:01:05Z', citations: [], metadata: { finishReason: 'stop' } },
+      ],
+    });
+    renderApp('/chat/c1');
+    expect(await screen.findByText('Whole answer')).toBeInTheDocument();
+    expect(screen.getAllByText(/reached the length limit/)).toHaveLength(1);
   });
 
   it('announces a finished answer once instead of making every streamed token a live update', async () => {
@@ -253,18 +318,38 @@ describe('Chat', () => {
     expect(streamChatMessage.mock.calls[0][0].signal.aborted).toBe(true);
   });
 
-  it('aborts an in-flight stream when switching conversations', async () => {
+  // Audit FE-06: leaving a conversation must not cancel its answer; only Stop does.
+  it('switching conversations detaches from the stream without aborting it', async () => {
     let captured;
-    streamChatMessage.mockImplementation(({ signal }) => {
+    let finish;
+    streamChatMessage.mockImplementation(({ signal, onEvent }) => {
       captured = signal;
-      return new Promise(() => {});
+      onEvent({ event: 'start', data: { userMessageId: 'u-old' } });
+      return new Promise((resolve) => {
+        finish = () => {
+          onEvent({ event: 'token', data: { text: 'Late answer for the old conversation' } });
+          const done = { event: 'done', data: { messageId: 'a-old' } };
+          onEvent(done);
+          resolve(done);
+        };
+      });
     });
     renderApp('/chat/c2');
     const user = userEvent.setup();
     await user.type(await readyComposer(), 'Question{Enter}');
     await waitFor(() => expect(captured).toBeDefined());
     await user.click(screen.getByRole('link', { name: /Leave policy/ }));
-    await waitFor(() => expect(captured.aborted).toBe(true));
+
+    // The new conversation is usable at once, and the old request keeps running
+    await readyComposer();
+    expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
+    expect(captured.aborted).toBe(false);
+
+    // The old answer arrives later: the backend saves it; it does not appear in this view
+    finish();
+    await new Promise(r => setTimeout(r, 0));
+    expect(screen.queryByText('Late answer for the old conversation')).not.toBeInTheDocument();
+    expect(captured.aborted).toBe(false);
   });
 
   it('asking with no conversation selected creates one and streams into it', async () => {
@@ -322,6 +407,17 @@ describe('Ask about a single document (Phase 5.4)', () => {
     await user.type(await readyComposer(), 'And leave?{Enter}');
     await waitFor(() => expect(streamChatMessage).toHaveBeenCalledTimes(2));
     expect(streamChatMessage.mock.calls[1][0].documentIds).toBeUndefined();
+  });
+
+  it('the picker asks for ready documents by name and pages past the first 100 (audit FE-15)', async () => {
+    const many = (from, n) => Array.from({ length: n }, (_, i) => ready(`r${from + i}`, `doc-${String(from + i).padStart(3, '0')}.pdf`));
+    documentApi.list.mockImplementation(({ page }) => Promise.resolve({ documents: page === 1 ? many(0, 100) : many(100, 20) }));
+    renderApp('/chat/c1');
+    const picker = await screen.findByRole('combobox', { name: 'Ask about' });
+    await waitFor(() => expect(within(picker).getAllByRole('option')).toHaveLength(121)); // All documents + 120
+    expect(documentApi.list).toHaveBeenCalledWith({ page: 1, limit: 100, status: 'ready', sort: 'name' });
+    expect(documentApi.list).toHaveBeenCalledWith({ page: 2, limit: 100, status: 'ready', sort: 'name' });
+    expect(documentApi.list).not.toHaveBeenCalledWith(expect.objectContaining({ page: 3 }));
   });
 
   it('shows no picker with fewer than two ready documents', async () => {

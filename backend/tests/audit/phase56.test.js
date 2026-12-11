@@ -59,9 +59,13 @@ describe('metadata sanitizing', () => {
   test('credential-like keys are dropped; tokens are redacted; strings are capped', () => {
     const out = sanitizeMetadata({
       password: 'p', refreshToken: 't', apiKey: 'k', Authorization: 'Bearer abc', nested: { secret: 's', ok: 1 },
-      error: `failed with Bearer abc.def.ghi and ${jwtLike}`, long: 'x'.repeat(1000), fn: () => 1, when: new Date(),
+      error: `failed with Bearer abc.def.ghi and ${jwtLike}`, long: 'x'.repeat(1000), fn: () => 1, buf: Buffer.from('x'),
+      when: new Date('2026-12-11T10:00:00Z'), bad: new Date('nope'),
     });
-    expect(Object.keys(out).sort()).toEqual(['error', 'long', 'nested']);
+    expect(Object.keys(out).sort()).toEqual(['bad', 'error', 'long', 'nested', 'when']);
+    // Audit BE-07: dates are kept as ISO strings (an invalid date becomes null)
+    expect(out.when).toBe('2026-12-11T10:00:00.000Z');
+    expect(out.bad).toBeNull();
     expect(out.nested).toEqual({ ok: 1 });
     expect(out.error).not.toContain(jwtLike);
     expect(out.long.length).toBeLessThanOrEqual(MAX_STRING + 1);
@@ -139,6 +143,28 @@ describe('GET /api/organizations/:id/audit-logs', () => {
     expect((await api(orgA.users.viewer.token).get(auditUrl(orgA.orgId))).status).toBe(403);
     expect((await api(orgB.users.admin.token).get(auditUrl(orgA.orgId))).status).toBe(403);
   });
+
+  test('a member\'s conversation title never reaches the admin audit log (new and legacy rows)', async () => {
+    const created = await api(orgA.users.member.token, orgA.orgId).post('/api/conversations').send({ title: 'secret-xyz private question' });
+    expect(created.status).toBe(201);
+    // A row written before titles were dropped from CONVERSATION_CREATED
+    await auditRepo.log({
+      organizationId: orgA.orgId, actorId: orgA.users.member.id, action: 'CONVERSATION_CREATED',
+      resourceId: created.body.data.conversation.id, metadata: { title: 'legacy-secret-abc' },
+    });
+    const res = await api(orgA.users.admin.token).get(auditUrl(orgA.orgId, '?action=CONVERSATION_CREATED'));
+    expect(res.status).toBe(200);
+    expect(res.body.data.entries.length).toBeGreaterThanOrEqual(2);
+    const body = JSON.stringify(res.body);
+    expect(body).not.toContain('secret-xyz');
+    expect(body).not.toContain('legacy-secret-abc');
+    // Nothing new is written with the title either
+    const { rows } = await pool.query(
+      "SELECT metadata::text AS m FROM audit_logs WHERE action = 'CONVERSATION_CREATED' AND resource_id = $1",
+      [created.body.data.conversation.id],
+    );
+    expect(rows.some(r => r.m.includes('secret-xyz'))).toBe(false);
+  });
 });
 
 describe('security events', () => {
@@ -178,7 +204,7 @@ describe('security events', () => {
   });
 
   test('GET /api/auth/security-events returns only the caller\'s events, newest first', async () => {
-    const token = jwt.sign({ userId }, env.JWT_ACCESS_SECRET, { expiresIn: '5m' });
+    const token = jwt.sign({ typ: 'access', userId }, env.JWT_ACCESS_SECRET, { expiresIn: '5m' });
     const res = await api(token).get('/api/auth/security-events');
     expect(res.status).toBe(200);
     const { events } = res.body.data;

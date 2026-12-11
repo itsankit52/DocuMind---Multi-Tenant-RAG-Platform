@@ -6,10 +6,17 @@
 
 const env = require('../config/env');
 
-// Document text is untrusted: it must not be able to forge the section delimiters that tell
-// the model where one source ends and instructions could begin.
-const MARKER_RE = /\[\s*(END OF SOURCE|DOCUMENT SOURCE)[^\]]*\]/gi;
-const neutralize = (text) => String(text || '').replace(MARKER_RE, '[marker removed]');
+// Document text and earlier chat turns are untrusted: they must not be able to forge any delimiter
+// of the prompt (cloudflare-llm.provider buildPrompt, chat.service history): source markers,
+// history markers (audit RAG-06), the '---' fence line, and lines opening like the prompt's own
+// 'Question:' / 'Answer:' or a history turn's 'User:' / 'Assistant:'.
+const MARKER_RE = /\[\s*(END OF SOURCE|DOCUMENT SOURCE|END OF PRIOR CONVERSATION HISTORY|PRIOR CONVERSATION HISTORY)[^\]]*\]/gi;
+const FENCE_LINE_RE = /^[ \t]*-{3,}[ \t]*$/gm;
+const ROLE_LINE_RE = /^([ \t]*)(question|answer|user|assistant)[ \t]*:/gim;
+const neutralize = (text) => String(text || '')
+  .replace(MARKER_RE, '[marker removed]')
+  .replace(FENCE_LINE_RE, '- - -')
+  .replace(ROLE_LINE_RE, '$1$2 -');
 const singleLine = (text) => neutralize(text).replace(/[\r\n]+/g, ' ').slice(0, 255);
 // Phase 5.4: identical passages (the same file uploaded twice, repeated boilerplate) are sent once.
 const dedupeKey = (text) => String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -77,3 +84,4 @@ class ContextService {
 }
 
 module.exports = require('../observability/instrument').instrumentContext(new ContextService());
+module.exports.neutralizePromptMarkers = neutralize;

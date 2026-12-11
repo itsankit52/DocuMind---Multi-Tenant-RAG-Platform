@@ -1,0 +1,11 @@
+# Audit FE-16. Only the landing page is public; app pages need a session, and links that
+# carry one-time tokens (invitations, password reset, email confirmation) must not be indexed.
+User-agent: *
+Disallow: /invite
+Disallow: /reset-password
+Disallow: /verify-email
+Disallow: /auth/
+Disallow: /chat
+Disallow: /documents
+Disallow: /settings
+Allow: /

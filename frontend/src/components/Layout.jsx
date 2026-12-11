@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { canManageMembers, ROLE_LABELS, useAuth } from '../context/AuthContext';
 import { Alert } from './Feedback';
@@ -32,6 +32,23 @@ const TITLES = [
   [/^\/settings/, ['Settings']],
 ];
 
+const trailFor = (pathname) => (TITLES.find(([re]) => re.test(pathname)) || [null, ['DocuMind']])[1];
+
+// Matches the CSS breakpoint where the sidebar becomes an off-canvas drawer (styles.css).
+const NARROW_QUERY = '(max-width: 768px)';
+function useNarrowScreen() {
+  const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_QUERY) : null;
+  const [narrow, setNarrow] = useState(() => !!query?.matches);
+  useEffect(() => {
+    if (!query) return undefined;
+    const onChange = () => setNarrow(query.matches);
+    onChange();
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return narrow;
+}
+
 function RoleBadge({ role }) {
   if (!role) return null;
   return <span className={`badge badge-role badge-role-${role}`} data-testid="role-badge">{ROLE_LABELS[role] || role}</span>;
@@ -43,7 +60,7 @@ export function initials(nameOrEmail = '') {
 }
 
 function Breadcrumbs({ orgName, pathname }) {
-  const trail = (TITLES.find(([re]) => re.test(pathname)) || [null, ['DocuMind']])[1];
+  const trail = trailFor(pathname);
   return (
     <nav aria-label="Breadcrumb" className="min-w-0">
       <ol className="crumbs">
@@ -65,10 +82,25 @@ export function Layout() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [switchError, setSwitchError] = useState(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
 
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
+
+  // Audit FE-14: each page has its own document title, and after an in-app navigation focus moves
+  // to the new page (unless the page already put it inside main), so screen readers announce it.
+  const narrow = useNarrowScreen();
+  const mainRef = useRef(null);
+  const firstPath = useRef(true);
+  useEffect(() => {
+    const trail = trailFor(location.pathname);
+    document.title = `${trail[trail.length - 1]} · DocuMind`;
+    if (firstPath.current) { firstPath.current = false; return; }
+    const main = mainRef.current;
+    if (main && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
+  }, [location.pathname]);
+  useEffect(() => () => { document.title = 'DocuMind'; }, []);
   useEffect(() => {
     if (!menuOpen) return undefined;
     const onKey = (e) => { if (e.key === 'Escape') setMenuOpen(false); };
@@ -89,7 +121,15 @@ export function Layout() {
 
   const onLogout = async () => {
     setLoggingOut(true);
-    await logout();
+    setLogoutError(null);
+    try {
+      await logout();
+    } catch (err) {
+      // FE-05: the server did not end the session; stay signed in and say so.
+      setLoggingOut(false);
+      setLogoutError(err);
+      return;
+    }
     navigate('/login', { replace: true });
   };
 
@@ -98,7 +138,8 @@ export function Layout() {
   return (
     <div className={`app-shell ${menuOpen ? 'menu-open' : ''}`}>
       <a href="#main" className="skip-link">Skip to content</a>
-      <aside id="sidebar" className="sidebar">
+      {/* Audit FE-14: the closed off-canvas sidebar is out of the tab order and accessibility tree */}
+      <aside id="sidebar" className="sidebar" inert={narrow && !menuOpen}>
         <Link to="/" className="brand brand-sidebar"><LogoMark size={26} /> DocuMind</Link>
 
         <div className="org-switcher">
@@ -144,6 +185,9 @@ export function Layout() {
           <button type="button" className="btn btn-ghost btn-sm justify-start" onClick={onLogout} disabled={loggingOut}>
             <Icon name="logOut" size={15} /> {loggingOut ? 'Signing out…' : 'Sign out'}
           </button>
+          {logoutError && (
+            <Alert message={`You are still signed in. ${logoutError.message}`} onRetry={onLogout} onDismiss={() => setLogoutError(null)} />
+          )}
         </div>
       </aside>
       {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
@@ -163,7 +207,7 @@ export function Layout() {
           <Breadcrumbs orgName={activeOrganization?.name} pathname={location.pathname} />
           <RoleBadge role={role} />
         </header>
-        <main id="main" className="main" tabIndex={-1}>
+        <main id="main" ref={mainRef} className="main" tabIndex={-1}>
           <Outlet />
         </main>
       </div>

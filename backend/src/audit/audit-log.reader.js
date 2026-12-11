@@ -11,18 +11,32 @@ const { sanitizeMetadata } = require('./sanitize');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ACTION_RE = /^[A-Z_]{3,100}$/;
+// Audit DB-05: the cursor keeps the timestamp as UTC text with microseconds. A JS Date cuts it to
+// milliseconds, which skipped rows written in the same millisecond as a page boundary (e.g. one
+// transaction). Older millisecond cursors still parse.
+const CURSOR_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+const CURSOR_AT_SQL = `to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at`;
 
 function decodeCursor(cursor) {
   if (cursor === undefined || cursor === null || cursor === '') return null;
   try {
     const [at, id] = Buffer.from(String(cursor), 'base64url').toString('utf8').split('|');
-    const date = new Date(at);
-    if (!Number.isNaN(date.getTime()) && UUID_RE.test(id || '')) return { at: date.toISOString(), id };
+    if (CURSOR_AT_RE.test(at || '') && !Number.isNaN(new Date(at).getTime()) && UUID_RE.test(id || '')) return { at, id };
   } catch { /* fall through */ }
   throw new AppError('Invalid cursor.', 400);
 }
 
-const encodeCursor = (row) => Buffer.from(`${new Date(row.created_at).toISOString()}|${row.id}`).toString('base64url');
+/**
+ * Conversations are private to their creator, but entries written before that rule stored the
+ * conversation title (= the start of the first question). Never return it to an admin.
+ */
+function visibleMetadata(action, metadata) {
+  const clean = sanitizeMetadata(metadata);
+  if (typeof action === 'string' && action.startsWith('CONVERSATION_')) delete clean.title;
+  return clean;
+}
+
+const encodeCursor = (row) => Buffer.from(`${row.cursor_at || new Date(row.created_at).toISOString()}|${row.id}`).toString('base64url');
 
 /**
  * @param {{ organizationId: string, action?: string, actorId?: string, from?: string, to?: string,
@@ -48,7 +62,7 @@ async function listAuditLogs({ organizationId, action, actorId, from, to, cursor
   params.push(n + 1);
 
   const rows = await withTenantTransaction(organizationId, async (client) => (await client.query(
-    `SELECT id, actor_id, action, resource_id, metadata, created_at FROM audit_logs
+    `SELECT id, actor_id, action, resource_id, metadata, created_at, ${CURSOR_AT_SQL} FROM audit_logs
       WHERE ${where.join(' AND ')}
       ORDER BY created_at DESC, id DESC LIMIT $${params.length}`,
     params,
@@ -68,7 +82,7 @@ async function listAuditLogs({ organizationId, action, actorId, from, to, cursor
       action: r.action,
       actor: r.actor_id ? (actors.get(r.actor_id) || { id: r.actor_id }) : null, // null = system/worker
       resourceId: r.resource_id,
-      metadata: sanitizeMetadata(r.metadata),
+      metadata: visibleMetadata(r.action, r.metadata),
       createdAt: r.created_at,
     })),
     nextCursor: rows.length > n ? encodeCursor(page[page.length - 1]) : null,

@@ -1,19 +1,24 @@
 # DocuMind — Render Blueprint
 #
-# Free-tier deployment (₹0): API (free, sleeps after 15 min idle), frontend (static, free),
-# PostgreSQL (free), Key Value (free). The background WORKER IS NOT DEFINED HERE because
-# Render background workers require a paid plan — see the commented worker block at the
-# bottom and docs/render-deploy.md for the two worker options:
-#   A) Uncomment the worker block after approving a paid plan (Starter, $7/mo).
-#   B) Run the worker on your own always-on machine (₹0) — see Phase 7 report.
+# Describes production as it runs (audit INF-01, 2026-12-11): API documind-api
+# (https://documind-api-lkeg.onrender.com), static frontend documind52
+# (https://documind52.onrender.com), Render Key Value. The database is Neon (external), so
+# there is no `databases:` block: DATABASE_URL is the Neon documind_api login, entered in the
+# Dashboard. The worker runs on the owner's machine (Docker), not on Render.
+#
+# Production was set up through the Dashboard / REST API, not from this file. Before any
+# Blueprint sync, compare each service's env key list with this file; never "New → Blueprint"
+# from it without checking the names (a Blueprint creates NEW services with new hostnames).
+#
+# Free tier (₹0): the API sleeps after 15 min idle. Render background workers need a paid plan —
+# see the commented worker block at the bottom and docs/render-deploy.md.
 #
 # No secrets are stored in this file: JWT/cookie secrets are auto-generated,
 # everything else is entered in the Render Dashboard when prompted (sync: false).
 #
-# Subdomain note: Render derives the public URL from the service name by default:
-#   documind-api.onrender.com, documind-frontend.onrender.com
-# If you change the service names or add custom domains, update CORS_ORIGIN,
-# APP_BASE_URL, and VITE_API_BASE_URL to match.
+# Hostnames: Render appended "-lkeg" to the API name because documind-api was taken. If a
+# hostname or custom domain changes, update CORS_ORIGIN, APP_BASE_URL, GOOGLE_CALLBACK_URL,
+# VITE_API_BASE_URL, VITE_PUBLIC_APP_URL and the frontend's Content-Security-Policy.
 
 previews:
   generation: 'off'
@@ -35,8 +40,6 @@ envVarGroups:
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
-        generateValue: true
-      - key: COOKIE_SECRET
         generateValue: true
 
       # DATABASE_URL / WORKER_DATABASE_URL are set per-service, not here, because
@@ -83,19 +86,13 @@ envVarGroups:
         value: info
       - key: LOG_FORMAT
         value: json
+      # Docker has no IPv6 here and B2's IPv4 connects take longer than Node's 250 ms default.
+      - key: NODE_OPTIONS
+        value: --network-family-autoselection-attempt-timeout=2000
 
-# ─────────────────────────────────────────────────────────────────────────────
-# Render PostgreSQL — owner URL (superuser). Used for migrations initially;
-# see docs/render-deploy.md Phase B for switching the app to least-privilege
-# logins (documind_api / documind_worker).
-# External access is blocked: migrations run in the API service's Render Shell
-# (internal network).
-# ─────────────────────────────────────────────────────────────────────────────
-databases:
-  - name: documind-db
-    databaseName: documind
-    plan: free
-    ipAllowList: []               # no external connections — Shell/migrate use the internal URL
+# PostgreSQL is Neon (external, not managed by this file). Migrations are applied by hand with
+# `node backend/migrate.js` BEFORE deploying code that needs them; the API refuses to start
+# while a bundled migration is missing (audit INF-02), so the previous deploy keeps serving.
 
 services:
 
@@ -119,7 +116,10 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile.api
     # dockerContext defaults to rootDir (backend) — correct for this Dockerfile
-    healthCheckPath: /health/ready
+    # Liveness only (audit INF-03/INF-04): a B2 or Qdrant outage must not take the API out of
+    # rotation, and a probe every few seconds must not keep the Neon database awake.
+    # /health/ready stays available for diagnostics.
+    healthCheckPath: /health/live
     # maxShutdownDelaySeconds is not supported on the free plan; Render's default
     # 30s shutdown delay still exceeds SHUTDOWN_TIMEOUT_MS (20s). Re-add
     # `maxShutdownDelaySeconds: 60` when upgrading to a paid plan.
@@ -127,12 +127,9 @@ services:
       paths:
         - backend/**
     envVars:
-      # Owner URL from the managed database (Phase A / migrations). Replace with the
-      # documind_api login URL (sync: false) after the Phase B hardening step.
+      # Neon documind_api login (least privilege, NOBYPASSRLS), pooled endpoint, sslmode=require.
       - key: DATABASE_URL
-        fromDatabase:
-          name: documind-db
-          property: connectionString
+        sync: false
       # Internal Key Value URL: redis://red-xxxx:6379 (unauthenticated, private network)
       - key: REDIS_URL
         fromService:
@@ -140,10 +137,31 @@ services:
           name: documind-redis
           property: connectionString
       # Frontend origin — must match the static site's actual URL (or custom domain)
+      # The second origin is the older static site, kept running on request.
       - key: CORS_ORIGIN
-        value: https://documind-frontend.onrender.com
+        value: https://documind52.onrender.com,https://documind-multi-tenant-rag-platform.onrender.com
       - key: APP_BASE_URL
-        value: https://documind-frontend.onrender.com
+        value: https://documind52.onrender.com
+
+      # Sign-up email (MailerSend). Without these, sign-up is disabled.
+      - key: EMAIL_PROVIDER
+        value: mailersend
+      - key: MAILERSEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM_ADDRESS
+        sync: false
+
+      # Google sign-in
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_CALLBACK_URL
+        value: https://documind-api-lkeg.onrender.com/api/auth/google/callback
+
+      # Bearer token for GET /metrics (403 without it)
+      - key: METRICS_TOKEN
+        sync: false
 
       # ── Prompted secrets (sync: false) — entered once in the Dashboard at the
       #    first Blueprint sync, never stored in this file. Every one is required:
@@ -201,7 +219,7 @@ services:
 
   # ── Frontend (static, free) ─────────────────────────────────────────────────
   - type: web
-    name: documind-frontend
+    name: documind52
     runtime: static
     rootDir: frontend
     buildCommand: npm ci && npm run build
@@ -222,15 +240,34 @@ services:
       - path: /assets/*
         name: Cache-Control
         value: public, max-age=31536000, immutable
+      # Security headers (audit SEC-05). The built index.html has no inline script or style and
+      # fonts are self-hosted, so 'self' suffices; connect-src adds the API (fetch + chat stream).
+      # img-src without remote hosts also stops markdown images in answers from loading
+      # third-party URLs. Google sign-in is a top-level navigation, which CSP does not restrict.
+      - path: /*
+        name: Content-Security-Policy
+        value: "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://documind-api-lkeg.onrender.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+      - path: /*
+        name: X-Frame-Options
+        value: DENY
+      - path: /*
+        name: X-Content-Type-Options
+        value: nosniff
+      - path: /*
+        name: Referrer-Policy
+        value: strict-origin-when-cross-origin
+      - path: /*
+        name: Permissions-Policy
+        value: camera=(), microphone=(), geolocation=()
     envVars:
       # Baked into the JS bundle at build time. Must be the API's PUBLIC URL
       # (not /api): the static site and the API are on different subdomains.
       - key: VITE_API_BASE_URL
-        value: https://documind-api.onrender.com/api
+        value: https://documind-api-lkeg.onrender.com/api
       - key: VITE_PUBLIC_APP_URL
-        value: https://documind-frontend.onrender.com
-      - key: NODE_VERSION
-        value: '22'
+        value: https://documind52.onrender.com
+      - key: NODE_VERSION         # frontend/package.json requires >=24 (audit INF-12)
+        value: '24'
 
   # ── Background worker — PAID (Starter, ~$7/mo). UNCOMMENT ONLY AFTER APPROVAL.
   #    For the ₹0 path, run the worker on your own machine instead (docs/render-deploy.md),
@@ -249,12 +286,7 @@ services:
   #     paths:
   #       - backend/**
   #   envVars:
-  #     - key: DATABASE_URL
-  #       fromDatabase:
-  #         name: documind-db
-  #         property: connectionString
-  #     # documind_worker login (set after Phase B; before that, the owner URL above
-  #     # is used as the fallback — the transitional state migration 012 documents)
+  #     # Neon documind_worker login (direct endpoint, not the pooler)
   #     - key: WORKER_DATABASE_URL
   #       sync: false
   #     - key: REDIS_URL

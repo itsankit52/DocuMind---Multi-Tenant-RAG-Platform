@@ -7,12 +7,14 @@ const authRoutes = require('./auth/auth.controller');
 const orgRoutes = require('./organizations/org.controller');
 const invitationRoutes = require('./invitations/invitation.controller');
 const googleAuthRoutes = require('./auth/google.controller');
+const passwordRoutes = require('./auth/password.controller');
 const documentRoutes = require('./documents/document.controller');
 const ragRoutes = require('./rag/rag.controller');
 const conversationRoutes = require('./conversations/conversation.controller');
 const authMiddleware = require('./middleware/auth');
 const tenantMiddleware = require('./middleware/tenant');
 const rateLimiter = require('./middleware/rate-limiter');
+const { apiUserRateLimiter } = require('./middleware/user-rate-limit');
 const { createErrorHandler, developmentDiagnosticsEnabled } = require('./middleware/error-handler');
 const { requestContext, tagRoute, httpMetrics, metricsHandler } = require('./observability/http');
 const { createHealthRouter } = require('./observability/health');
@@ -29,6 +31,8 @@ app.set('trust proxy', env.TRUST_PROXY);
 // Registered first so every request — including CORS preflights and 404s — is observed.
 app.use(requestContext);
 app.use(httpMetrics);
+// Audit SEC-06: logs once per process how many X-Forwarded-For entries arrive (counts only)
+app.use(require('./middleware/proxy-hops').createProxyHopsProbe({ trustProxy: env.TRUST_PROXY }));
 
 // Security Headers Middleware
 app.use((req, res, next) => {
@@ -68,7 +72,8 @@ app.use('/api', (req, res, next) => {
 });
 
 app.use(express.json({ limit: '1mb' }));
-app.use(cookieParser(env.COOKIE_SECRET));
+// Audit BE-12: no signed cookies are used (session cookies are HttpOnly JWTs), so no secret.
+app.use(cookieParser());
 
 // Health: GET /health (Step 4 contract), /health/live, /health/ready
 app.use('/health', tagRoute, createHealthRouter());
@@ -80,18 +85,22 @@ const ragRateLimiter = rateLimiter({
   windowMs: 60 * 1000,
   max: 60,
   memoryFallback: true, // Phase 5.2 (M3): keep a limit while Redis is unreachable
-  keyGenerator: (req) => `ratelimit:rag:${req.tenantId || req.ip}:${rateLimiter.routeKey(req)}`,
+  // Audit BE-09: per user within the organization (was per organization: one member could use
+  // up everyone's allowance)
+  keyGenerator: (req) => `ratelimit:rag:${req.tenantId || 'none'}:${req.user.id}:${rateLimiter.routeKey(req)}`,
 });
 
 // Routes
 // (tagRoute only records the mount path for low-cardinality metric labels)
 app.use('/api/auth/google', tagRoute, googleAuthRoutes);
 app.use('/api/auth', tagRoute, authRoutes);
-app.use('/api/organizations', tagRoute, authMiddleware, orgRoutes);
-app.use('/api/invitations', tagRoute, authMiddleware, invitationRoutes);
-app.use('/api/documents', tagRoute, authMiddleware, tenantMiddleware, documentRoutes);
-app.use('/api/rag', tagRoute, authMiddleware, tenantMiddleware, ragRateLimiter, ragRoutes);
-app.use('/api/conversations', tagRoute, authMiddleware, tenantMiddleware, conversationRoutes);
+app.use('/api/auth', tagRoute, passwordRoutes); // audit SEC-04: reset + change
+// apiUserRateLimiter (audit BE-09): general per-user limit after authentication
+app.use('/api/organizations', tagRoute, authMiddleware, apiUserRateLimiter, orgRoutes);
+app.use('/api/invitations', tagRoute, authMiddleware, apiUserRateLimiter, invitationRoutes);
+app.use('/api/documents', tagRoute, authMiddleware, apiUserRateLimiter, tenantMiddleware, documentRoutes);
+app.use('/api/rag', tagRoute, authMiddleware, apiUserRateLimiter, tenantMiddleware, ragRateLimiter, ragRoutes);
+app.use('/api/conversations', tagRoute, authMiddleware, apiUserRateLimiter, tenantMiddleware, conversationRoutes);
 
 // Protected Tenant Test Endpoint (Step 4 Requirement: GET /api/test/tenant) — diagnostics only,
 // never mounted in production.

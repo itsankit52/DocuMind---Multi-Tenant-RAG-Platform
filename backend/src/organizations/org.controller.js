@@ -3,7 +3,6 @@ const zod = require('zod');
 const { pool } = require('../db');
 const orgRepo = require('../repositories/org.repository');
 const userRepo = require('../repositories/user.repository');
-const auditRepo = require('../repositories/audit.repository');
 const auditReader = require('../audit/audit-log.reader');
 const orgAnalytics = require('../analytics/org-analytics');
 const invitationService = require('../invitations/invitation.service');
@@ -16,6 +15,7 @@ const router = express.Router();
 
 // Mounted behind authMiddleware, so budgets are per user (not per IP behind a shared NAT).
 const orgRateLimiter = rateLimiter({
+  memoryFallback: true, // audit BE-09: keep a limit while Redis is unreachable
   windowMs: 60 * 1000,
   max: 120,
   keyGenerator: (req) => `ratelimit:org:${req.user.id}`,
@@ -23,6 +23,7 @@ const orgRateLimiter = rateLimiter({
 
 // Tighter budget for state-changing requests (organization creation, member/role changes).
 const orgWriteRateLimiter = rateLimiter({
+  memoryFallback: true, // audit BE-09: keep a limit while Redis is unreachable
   windowMs: 15 * 60 * 1000,
   max: 60,
   keyGenerator: (req) => `ratelimit:org-write:${req.user.id}`,
@@ -31,6 +32,7 @@ const orgWriteRateLimiter = rateLimiter({
 // Invitation creation/resend issue new tokens: an extra budget per admin per organization.
 // The UUID is lowercased so case variants of the same organization share one budget.
 const invitationSendRateLimiter = rateLimiter({
+  memoryFallback: true, // audit BE-09: keep a limit while Redis is unreachable
   windowMs: 60 * 60 * 1000,
   max: 30,
   keyGenerator: (req) => `ratelimit:org-invite:${req.user.id}:${String(req.params.organizationId).toLowerCase()}`,
@@ -54,12 +56,13 @@ router.param('invitationId', (req, res, next, invitationId) => {
 });
 
 const createOrgSchema = zod.object({
-  name: zod.string().min(2, 'Organization name must be at least 2 characters'),
-  slug: zod.string().min(2, 'Slug must be at least 2 characters').regex(/^[a-z0-9-]+$/, 'Slug must only contain lowercase alphanumeric characters and hyphens'),
+  // Audit BE-05: the column sizes (organizations.name 255, slug 100)
+  name: zod.string().min(2, 'Organization name must be at least 2 characters').max(255, 'Organization name must be at most 255 characters'),
+  slug: zod.string().min(2, 'Slug must be at least 2 characters').max(100, 'Slug must be at most 100 characters').regex(/^[a-z0-9-]+$/, 'Slug must only contain lowercase alphanumeric characters and hyphens'),
 });
 
 const addMemberSchema = zod.object({
-  email: zod.string().email('Valid email is required'),
+  email: zod.string().max(254, 'Email must be at most 254 characters').email('Valid email is required'),
   role: zod.enum(['admin', 'member', 'viewer']).default('member'),
 });
 
@@ -262,19 +265,13 @@ router.post('/:organizationId/members', orgWriteRateLimiter, requireOrgAdmin, as
     // This endpoint also changes an existing member's role (upsert). It never demotes the
     // organization's last active admin (409) — checked under a per-organization lock so
     // concurrent demotions cannot race past each other.
-    const { membership, previousRole } = await orgRepo.setMemberRole({
+    // The MEMBER_ROLE_CHANGE audit entry is written inside the same transaction (audit BE-08)
+    const { membership } = await orgRepo.setMemberRole({
       organizationId,
       actorId: req.user.id,
       userId: user.id,
       role,
-    });
-
-    await auditRepo.log({
-      organizationId,
-      actorId: req.user.id,
-      action: 'MEMBER_ROLE_CHANGE',
-      resourceId: user.id,
-      metadata: { email, previousRole, role },
+      auditMetadata: { email },
     });
 
     res.status(200).json({ status: 'success', data: { membership } });

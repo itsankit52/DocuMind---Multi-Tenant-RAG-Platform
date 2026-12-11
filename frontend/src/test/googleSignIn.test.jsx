@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { ApiError } from '../api/client';
+import { toApiError } from '../api/client';
 import { AuthProvider } from '../context/AuthContext';
 import { AppRoutes } from '../App';
 import { authApi } from './apiMock';
@@ -41,6 +41,25 @@ describe('Continue with Google button', () => {
     expect(button.querySelector('svg.google-logo')).not.toBeNull();
     expect(button.textContent).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u); // no emoji
     expect(screen.getByRole('separator')).toHaveTextContent('or');
+  });
+
+  it.each([['/login', 'Sign in to continue'], ['/register', 'Create your account']])('is hidden on %s when the server says Google sign-in is not configured (audit FE-15)', async (route, title) => {
+    signedOut();
+    authApi.googleStatus.mockResolvedValue({ enabled: false });
+    renderApp(route);
+    expect(await screen.findByRole('heading', { name: title })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue with Google' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument();
+    expect(authApi.googleStatus).toHaveBeenCalled();
+  });
+
+  it('stays visible when the status check fails (the server still refuses a disabled flow)', async () => {
+    signedOut();
+    authApi.googleStatus.mockRejectedValue(new Error('offline'));
+    renderApp('/login');
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeInTheDocument();
+    await new Promise(r => setTimeout(r, 20));
+    expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument();
   });
 
   it('navigates the whole page to the backend start URL, once, without any token', async () => {
@@ -117,6 +136,8 @@ describe('Google completion page', () => {
 });
 
 describe('Account page: explicit Google linking', () => {
+  // The page also has a change-password form with its own 'Current password' field.
+  const linkForm = () => screen.getByRole('form', { name: 'Link Google account' });
   const withMethods = (methods, extra = {}) => authApi.me.mockResolvedValue({
     user: { ...USER, authMethods: methods }, organizations: [], googleSignInEnabled: true, ...extra,
   });
@@ -129,7 +150,7 @@ describe('Account page: explicit Google linking', () => {
     await user.click(await screen.findByRole('button', { name: 'Link Google account' }));
     expect(screen.getByRole('alert')).toHaveTextContent('Enter your current password.');
     expect(authApi.linkGoogle).not.toHaveBeenCalled();
-    await user.type(screen.getByLabelText('Current password'), 'Password123!');
+    await user.type(within(linkForm()).getByLabelText('Current password'), 'Password123!');
     await user.click(screen.getByRole('button', { name: 'Link Google account' }));
     expect(authApi.linkGoogle).toHaveBeenCalledWith('Password123!');
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth?state=s'));
@@ -137,10 +158,11 @@ describe('Account page: explicit Google linking', () => {
 
   it('shows a wrong password without leaving the page', async () => {
     withMethods({ password: true, google: false });
-    authApi.linkGoogle.mockRejectedValue(new ApiError(401, 'Incorrect password.'));
+    authApi.linkGoogle.mockRejectedValue(toApiError(401, 'Incorrect password.', 'INCORRECT_PASSWORD'));
     renderApp('/settings/account');
     const user = userEvent.setup();
-    await user.type(await screen.findByLabelText('Current password'), 'wrong');
+    await screen.findByRole('form', { name: 'Link Google account' });
+    await user.type(within(linkForm()).getByLabelText('Current password'), 'wrong');
     await user.click(screen.getByRole('button', { name: 'Link Google account' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Incorrect password.');
     expect(assign).not.toHaveBeenCalled();

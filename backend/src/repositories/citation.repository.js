@@ -27,19 +27,22 @@
  * @returns {Promise<Array>} Inserted citation rows
  */
 async function createCitations(client, { messageId, organizationId, sources }) {
-  if (!sources || sources.length === 0) return [];
+  // Audit DB-10: citations.document_id is NOT NULL, so a source without one is skipped here
+  // instead of failing the whole assistant-message transaction.
+  const usable = (sources || []).filter(s => s && s.documentId);
+  if (usable.length === 0) return [];
 
   const valueRows = [];
   const params = [];
   let idx = 1;
 
-  for (const source of sources) {
+  for (const source of usable) {
     valueRows.push(
       `($${idx++}::uuid, $${idx++}::uuid, $${idx++}::uuid, $${idx++}::uuid, $${idx++}::int, $${idx++}::varchar, $${idx++}::int, $${idx++}::double precision)`,
     );
     params.push(
       messageId,                                            // message_id
-      source.documentId || null,                           // document_id
+      source.documentId,                                   // document_id
       organizationId,                                      // organization_id
       source.chunkId || null,                              // chunk_id
       typeof source.chunkIndex === 'number'
@@ -63,7 +66,7 @@ async function createCitations(client, { messageId, organizationId, sources }) {
       AS v(message_id, document_id, organization_id, chunk_id,
            chunk_index, document_name, page_number, relevance_score)
     WHERE (v.chunk_id IS NULL OR EXISTS (SELECT 1 FROM document_chunks c WHERE c.id = v.chunk_id))
-      AND (v.document_id IS NULL OR EXISTS (SELECT 1 FROM documents d WHERE d.id = v.document_id))
+      AND EXISTS (SELECT 1 FROM documents d WHERE d.id = v.document_id)
     RETURNING *
   `;
 
@@ -75,7 +78,13 @@ async function createCitations(client, { messageId, organizationId, sources }) {
  * Retrieve all citations for a specific message.
  * Returns only safe display fields — no raw embeddings or internal payloads.
  */
-async function getCitationsByMessageId(client, messageId) {
+/** Audit MT-02: citation reads also require the owner of the conversation. */
+function ownerOf(userId) {
+  if (typeof userId !== 'string' || !userId) throw new Error('citation reads require the owning userId');
+  return userId;
+}
+
+async function getCitationsByMessageId(client, messageId, userId) {
   const { rows } = await client.query(
     `SELECT
        id,
@@ -90,8 +99,10 @@ async function getCitationsByMessageId(client, messageId) {
        created_at
      FROM citations
      WHERE message_id = $1
+       AND EXISTS (SELECT 1 FROM messages m JOIN conversations cv ON cv.id = m.conversation_id
+                    WHERE m.id = citations.message_id AND cv.user_id = $2)
      ORDER BY relevance_score DESC NULLS LAST, chunk_index ASC`,
-    [messageId],
+    [messageId, ownerOf(userId)],
   );
   return rows;
 }
@@ -100,7 +111,7 @@ async function getCitationsByMessageId(client, messageId) {
  * Retrieve citations for all assistant messages in a conversation.
  * Useful for loading full conversation history with sources.
  */
-async function getCitationsByConversationId(client, conversationId) {
+async function getCitationsByConversationId(client, conversationId, userId) {
   const { rows } = await client.query(
     `SELECT
        c.id,
@@ -114,9 +125,10 @@ async function getCitationsByConversationId(client, conversationId) {
        c.created_at
      FROM citations c
      JOIN messages m ON m.id = c.message_id
-     WHERE m.conversation_id = $1
+     JOIN conversations cv ON cv.id = m.conversation_id
+     WHERE m.conversation_id = $1 AND cv.user_id = $2
      ORDER BY m.created_at ASC, c.relevance_score DESC NULLS LAST`,
-    [conversationId],
+    [conversationId, ownerOf(userId)],
   );
   return rows;
 }

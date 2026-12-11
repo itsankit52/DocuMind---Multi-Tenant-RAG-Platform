@@ -17,8 +17,9 @@ function meta(c) {
 export function CitationList({ citations }) {
   if (!citations || citations.length === 0) return null;
   return (
-    <div className="citations" aria-label="Sources">
-      <p className="citations-title">Sources</p>
+    <div className="citations" aria-label="Sources consulted">
+      {/* Audit RAG-01: the passages given to the model, not proof of each statement */}
+      <p className="citations-title">Sources consulted</p>
       <ol className="citation-list">
         {citations.map((c, i) => {
           const body = (

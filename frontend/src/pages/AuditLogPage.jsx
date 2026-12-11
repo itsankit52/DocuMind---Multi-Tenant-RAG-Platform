@@ -27,28 +27,34 @@ export function AuditLogPage() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState(null);
-  const active = useRef(true);
+  // Audit FE-10: every filter / organization change starts a new generation; responses of an
+  // older generation (a slow earlier request, or a Load more started before the change) are dropped.
+  const generation = useRef(0);
 
-  const load = useCallback(async (cursor) => {
+  const load = useCallback(async (cursor, gen) => {
     const result = await organizationApi.listAuditLogs(orgId, { action: action || undefined, cursor });
-    if (!active.current) return;
+    if (gen !== generation.current) return false;
     setEntries(prev => (cursor ? [...prev, ...(result?.entries || [])] : result?.entries || []));
     setNextCursor(result?.nextCursor || null);
     if (!cursor && result?.actions) setActions(result.actions);
+    return true;
   }, [orgId, action]);
 
   useEffect(() => {
-    active.current = true;
+    const gen = ++generation.current;
     if (!orgId) return undefined;
     setLoading(true);
     setError(null);
-    load(null).catch(err => active.current && setError(err)).finally(() => active.current && setLoading(false));
-    return () => { active.current = false; };
+    load(null, gen)
+      .catch(err => gen === generation.current && setError(err))
+      .finally(() => gen === generation.current && setLoading(false));
+    return () => { generation.current += 1; };
   }, [orgId, load]);
 
   const loadMore = async () => {
+    const gen = generation.current;
     setLoadingMore(true);
-    try { await load(nextCursor); } catch (err) { setError(err); } finally { setLoadingMore(false); }
+    try { await load(nextCursor, gen); } catch (err) { if (gen === generation.current) setError(err); } finally { setLoadingMore(false); }
   };
 
   return (

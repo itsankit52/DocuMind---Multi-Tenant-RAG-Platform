@@ -1,0 +1,32 @@
+# Normalise line endings in the repository; Linux deployment files are always LF,
+# even when checked out on Windows (core.autocrlf=true).
+* text=auto
+
+# Shell scripts and container / deployment configuration
+*.sh            text eol=lf
+Dockerfile      text eol=lf
+.dockerignore   text eol=lf
+*.yml           text eol=lf
+*.yaml          text eol=lf
+*.conf          text eol=lf
+*.sql           text eol=lf
+*.json          text eol=lf
+.env*example    text eol=lf
+.gitattributes  text eol=lf
+.gitignore      text eol=lf
+
+# Windows-only scripts keep CRLF
+*.bat           text eol=crlf
+*.cmd           text eol=crlf
+*.ps1           text eol=crlf
+
+# Binary files: never touch line endings or diff as text
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.pdf  binary
+*.docx binary
+*.woff binary
+*.woff2 binary

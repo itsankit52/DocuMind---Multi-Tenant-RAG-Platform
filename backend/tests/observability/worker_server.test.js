@@ -67,7 +67,8 @@ describe('GET /health/ready', () => {
 
   test('a database answer slower than 2 s but within the timeout counts as up (the Phase 4.2 case)', async () => {
     // Real timers, scaled down: the check takes 3x the old-style budget but fits the new one.
-    const get = await start({ readyDbTimeoutMs: 300, checkDb: () => new Promise((r) => setTimeout(r, 120)) });
+    // Audit CI-04: wide margin (was 300 ms) so a loaded machine does not turn 120 ms into a timeout
+    const get = await start({ readyDbTimeoutMs: 1500, checkDb: () => new Promise((r) => setTimeout(r, 120)) });
     expect((await get()).status).toBe(200);
   });
 
@@ -199,5 +200,26 @@ describe('describeDbFailure', () => {
     expect(describeDbFailure(dbErr).errorType).toBe('DatabaseError');
     expect(describeDbFailure(undefined)).toEqual({ reason: 'error', errorType: 'Error' });
     expect(describeDbFailure('a string')).toEqual({ reason: 'error', errorType: 'Error' });
+  });
+});
+
+describe('worker /metrics access (audit INF-10)', () => {
+  const saved = { METRICS_ENABLED: env.METRICS_ENABLED, METRICS_TOKEN: env.METRICS_TOKEN };
+  afterEach(() => Object.assign(env, saved));
+
+  const scrape = async (headers) => {
+    const server = createWorkerServer({ isConsuming: () => true, checkDb: async () => {} });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    servers.push(server);
+    return (await fetch(`http://127.0.0.1:${server.address().port}/metrics`, { headers })).status;
+  };
+
+  test('without a token, a direct private client may scrape but a proxied request is refused', async () => {
+    env.METRICS_ENABLED = true;
+    env.METRICS_TOKEN = undefined;
+    expect(await scrape({})).toBe(200);
+    expect(await scrape({ 'X-Forwarded-For': '203.0.113.9' })).toBe(403);
+    expect(await scrape({ Forwarded: 'for=203.0.113.9' })).toBe(403);
+    expect(await scrape({ 'X-Real-IP': '203.0.113.9' })).toBe(403);
   });
 });

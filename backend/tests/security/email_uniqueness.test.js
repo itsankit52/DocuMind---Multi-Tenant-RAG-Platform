@@ -32,6 +32,7 @@ async function clearAuthLimits() {
   if (!redis.isOpen) await redis.connect();
   const keys = [];
   for await (const k of redis.scanIterator({ MATCH: 'ratelimit:auth:*', COUNT: 100 })) keys.push(...[].concat(k));
+  for await (const k of redis.scanIterator({ MATCH: 'signup-notice:*', COUNT: 100 })) keys.push(...[].concat(k)); // audit SEC-09
   if (keys.length) await redis.del(keys);
 }
 
@@ -176,7 +177,7 @@ describe('API behaviour', () => {
     const mailer = require('../../src/email/mailer');
     const tokens = mailer.outbox.filter(m => m.to === 'conc@example.test')
       .map(m => /#token=([A-Za-z0-9_-]+)/.exec(m.text)[1]).slice(-3);
-    const results = await Promise.all(tokens.map(token => supertest(app).post('/api/auth/verify-email').send({ token })));
+    const results = await Promise.all(tokens.map(token => supertest(app).post('/api/auth/verify-email').send({ token, password: 'Password123!' })));
     // The first link used creates the account and consumes the others
     expect(results.filter(r => r.status === 200 && r.body.data.created === true)).toHaveLength(1);
     for (const r of results) expect(r.text).not.toMatch(/uidx_|users_email_key|23505|duplicate key/);

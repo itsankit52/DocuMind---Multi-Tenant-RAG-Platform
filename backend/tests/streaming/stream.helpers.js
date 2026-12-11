@@ -69,12 +69,15 @@ async function createOrgWithUsers(slug, roles = ['admin']) {
       'INSERT INTO memberships (organization_id, user_id, role, status) VALUES ($1,$2,$3,$4)',
       [orgId, id, role === 'removed' ? 'member' : role, role === 'removed' ? 'removed' : 'active'],
     );
-    users[role] = { id, token: jwt.sign({ userId: id }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' }) };
+    users[role] = { id, token: jwt.sign({ typ: 'access', userId: id }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' }) };
   }
   return { orgId, users };
 }
 
 async function truncateAll() {
+  // Audit CI-03: never wipe anything but a dedicated *_test database, whatever config ran the suite
+  const { rows: [db] } = await pool.query('SELECT current_database() AS name');
+  if (!/_test$/.test(db.name)) throw new Error(`Refusing to TRUNCATE: database "${db.name}" is not a *_test database.`);
   await pool.query(
     'TRUNCATE organizations, users, memberships, documents, document_processing_jobs, ' +
     'document_chunks, outbox_events, conversations, messages, citations, audit_logs, ' +

@@ -2,7 +2,8 @@
  * Google sign-in routes (mounted at /api/auth/google).
  *
  *   GET  /api/auth/google           start sign-in / sign-up → 302 to Google
- *   POST /api/auth/google/link      authenticated + password re-check → { url } to start linking
+ *   POST /api/auth/google/link      authenticated + password re-check → { url } of /link/start
+ *   GET  /api/auth/google/link/start?ticket=  top-level: one-time ticket + same session → 302 to Google
  *   GET  /api/auth/google/callback  Google redirect target (GOOGLE_CALLBACK_URL)
  *
  * The callback always ends with a 302 to the frontend completion page,
@@ -23,6 +24,7 @@ const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const authMiddleware = require('../middleware/auth');
 const rateLimiter = require('../middleware/rate-limiter');
+const { passwordRecheckLimiter } = require('../middleware/user-rate-limit'); // audit SEC-12
 const authService = require('./auth.service');
 const securityEvents = require('./security-events');
 const google = require('./google.oauth');
@@ -43,6 +45,7 @@ const BINDING_COOKIE_OPTIONS = {
 };
 
 const googleRateLimiter = rateLimiter({
+  memoryFallback: true, // audit BE-09: keep a limit while Redis is unreachable
   windowMs: 15 * 60 * 1000,
   max: 30,
   keyGenerator: (req) => `ratelimit:auth-google:${req.ip}`,
@@ -74,6 +77,13 @@ async function startFlow(res, { intent, userId = null }) {
   return google.buildAuthorizationUrl({ state, nonce, codeChallenge: challenge });
 }
 
+// Audit FE-15: public, so the sign-in page can hide "Continue with Google" when it is not
+// configured. A constant answer from configuration; no session, no request input.
+router.get('/status', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=300');
+  res.status(200).json({ status: 'success', data: { enabled: env.GOOGLE_OAUTH_ENABLED === true } });
+});
+
 // Sign in / sign up
 router.get('/', googleRateLimiter, async (req, res, next) => {
   noStore(res);
@@ -86,8 +96,22 @@ router.get('/', googleRateLimiter, async (req, res, next) => {
   }
 });
 
+/**
+ * The API's own URL for starting a link, derived from GOOGLE_CALLBACK_URL (validated config:
+ * absolute, path exactly /api/auth/google/callback, no query) — never from request input.
+ */
+function linkStartUrl(ticket) {
+  const url = new URL(env.GOOGLE_CALLBACK_URL);
+  url.pathname = '/api/auth/google/link/start';
+  url.search = new URLSearchParams({ ticket }).toString();
+  return url.toString();
+}
+
 // Link Google to the signed-in account; the password is re-checked first.
-router.post('/link', googleRateLimiter, authMiddleware, async (req, res, next) => {
+// Audit BE-02: this is an XHR from the frontend's site, so a cookie set on its response would be
+// a cross-site cookie and is dropped. It therefore only issues a one-time ticket; the browser
+// then navigates (top level) to /link/start, which sets the binding cookie and goes to Google.
+router.post('/link', googleRateLimiter, authMiddleware, passwordRecheckLimiter, async (req, res, next) => {
   noStore(res);
   if (!env.GOOGLE_OAUTH_ENABLED) return next(new AppError('Google sign-in is not configured.', 503));
   try {
@@ -96,11 +120,40 @@ router.post('/link', googleRateLimiter, authMiddleware, async (req, res, next) =
     const methods = await oauthRepo.getAuthMethods(req.user.id);
     if (methods.google) return next(new AppError('A Google account is already linked.', 409));
     await authService.verifyCurrentPassword(req.user.id, parsed.data.password);
-    const url = await startFlow(res, { intent: 'link', userId: req.user.id });
-    res.status(200).json({ status: 'success', data: { url } });
+    const ticket = google.randomToken(32);
+    await oauthState.saveLinkTicket(ticket, req.user.id);
+    res.status(200).json({ status: 'success', data: { url: linkStartUrl(ticket) } });
   } catch (err) {
     next(AppError.from(err));
   }
+});
+
+// Top-level navigation started by the account page. The ticket is single-use and short-lived,
+// AND the request must carry the same user's session cookie, so a leaked ticket is useless
+// on its own. Always ends in a redirect: to Google, or to the completion page with a code.
+router.get('/link/start', googleRateLimiter, (req, res, next) => {
+  noStore(res);
+  if (!env.GOOGLE_OAUTH_ENABLED) return notConfigured(res, next);
+  const fail = (code) => res.redirect(302, completionUrl({ error: code }));
+  const { ticket } = req.query;
+  if (typeof ticket !== 'string' || ticket.length === 0 || ticket.length > 128) return fail('expired_state');
+
+  Promise.resolve(authMiddleware(req, res, async (authErr) => {
+    let record;
+    try {
+      record = await oauthState.consumeLinkTicket(ticket); // used up whatever happens next
+    } catch {
+      return fail('unavailable');
+    }
+    if (!record) return fail('expired_state');
+    if (authErr || !req.user || req.user.id !== record.userId) return fail('invalid_state');
+    try {
+      return res.redirect(302, await startFlow(res, { intent: 'link', userId: record.userId }));
+    } catch (err) {
+      logger.error('Google linking could not start', { error: { type: err && err.name } });
+      return fail('unavailable');
+    }
+  })).catch(() => fail('unavailable'));
 });
 
 router.get('/callback', googleRateLimiter, async (req, res, next) => {

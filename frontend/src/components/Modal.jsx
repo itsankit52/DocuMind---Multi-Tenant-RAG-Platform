@@ -34,7 +34,14 @@ export function Modal({ title, onClose, children, closeDisabled = false }) {
       if (items.length === 0) return;
       const firstItem = items[0];
       const lastItem = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === firstItem) {
+      // Focus can leave the dialog without Tab (e.g. the focused button becomes disabled):
+      // the next Tab brings it back instead of moving through the page behind.
+      // ...and from the dialog container itself (focused when it has no control), Shift+Tab would
+      // otherwise leave it backwards (audit FE-14).
+      if (!dialog.contains(document.activeElement) || document.activeElement === dialog) {
+        e.preventDefault();
+        (e.shiftKey ? lastItem : firstItem).focus();
+      } else if (e.shiftKey && document.activeElement === firstItem) {
         e.preventDefault();
         lastItem.focus();
       } else if (!e.shiftKey && document.activeElement === lastItem) {
@@ -42,9 +49,11 @@ export function Modal({ title, onClose, children, closeDisabled = false }) {
         firstItem.focus();
       }
     };
-    dialog?.addEventListener('keydown', onKeyDown);
+    // On the document, not the dialog: keys still reach it when focus has fallen to <body>
+    // (audit FE-09 / FE-14). Capture phase, so the page behind never sees them first.
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
-      dialog?.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
       if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
     };
   }, []);

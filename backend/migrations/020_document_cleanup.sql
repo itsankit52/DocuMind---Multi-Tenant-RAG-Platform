@@ -20,8 +20,24 @@
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS cleanup_completed_at TIMESTAMPTZ;
 ALTER TABLE documents ADD COLUMN IF NOT EXISTS cleanup_attempts INT NOT NULL DEFAULT 0;
 
+-- backfill:start
+-- Audit DB-04: documents has FORCE ROW LEVEL SECURITY and no tenant is set here, so for an owner
+-- without BYPASSRLS this UPDATE used to match 0 rows silently (and the worker would then delete
+-- the files of documents deleted before this migration). The table owner is exempt from RLS
+-- while it is not forced: lift FORCE for the backfill and its check only, inside this
+-- migration's transaction.
+ALTER TABLE documents NO FORCE ROW LEVEL SECURITY;
 UPDATE documents SET cleanup_completed_at = deleted_at
  WHERE deleted_at IS NOT NULL AND cleanup_completed_at IS NULL;
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM documents WHERE deleted_at IS NOT NULL AND cleanup_completed_at IS NULL) THEN
+    RAISE EXCEPTION 'migration 020: soft-deleted documents were left without cleanup_completed_at';
+  END IF;
+END
+$$;
+ALTER TABLE documents FORCE ROW LEVEL SECURITY;
+-- backfill:end
 
 CREATE INDEX IF NOT EXISTS idx_documents_cleanup_pending ON documents (deleted_at)
     WHERE deleted_at IS NOT NULL AND cleanup_completed_at IS NULL;

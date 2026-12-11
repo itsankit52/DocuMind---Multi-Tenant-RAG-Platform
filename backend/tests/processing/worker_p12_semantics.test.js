@@ -176,14 +176,18 @@ describe('P1-2 behaviour', () => {
     expect(await chunkCount(doc.id)).toBe(0);
   });
 
-  test('[semantics] corrupt PDF: extraction failure handled as before (retry, rolled back)', async () => {
+  // Audit DOC-09: the same bytes always fail the same way, so a corrupt PDF fails at once
+  // (no retries), rolled back, with a readable reason.
+  test('[semantics] corrupt PDF: permanent failure on the first attempt, rolled back', async () => {
     const { doc, job, payload } = await queuedJob(A, Buffer.from('%PDF-1.4 this is not a real pdf body'));
+    const dlq = jest.spyOn(rabbitmqService, 'publishDeadLetter').mockResolvedValue(true);
     await processor.processJob(payload, controls);
-    expect(settleLog).toEqual(['retry']);
+    expect(settleLog).toEqual(['ack']);
+    expect(dlq).toHaveBeenCalledWith(expect.anything(), 'Unsupported document: The file is not a valid PDF.');
     const j = await jobRow(job.id);
-    expect(j).toMatchObject({ status: 'retrying', stage: 'text_extraction', attempts: 1 });
-    expect(j.error_log).toMatch(/PDF extraction failed/);
-    expect((await docRow(doc.id)).status).toBe('uploaded');
+    expect(j).toMatchObject({ status: 'failed', stage: 'text_extraction', attempts: 1 });
+    expect(j.error_log).toBe('Unsupported document: The file is not a valid PDF.');
+    expect((await docRow(doc.id)).status).toBe('failed');
     expect(await chunkCount(doc.id)).toBe(0);
   });
 

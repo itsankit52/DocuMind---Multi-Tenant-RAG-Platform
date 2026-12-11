@@ -56,7 +56,7 @@ async function listConversations(client, { userId, page = 1, limit = 20 } = {}) 
     `SELECT *, count(*) OVER() AS total_count
      FROM conversations
      WHERE user_id = $3 AND deleted_at IS NULL
-     ORDER BY updated_at DESC
+     ORDER BY updated_at DESC, id DESC -- audit DB-08: stable pages when timestamps tie
      LIMIT $1 OFFSET $2`,
     [safeLimit, offset, userId],
   );

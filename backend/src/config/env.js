@@ -8,10 +8,22 @@ const { checkGoogleOAuthConfig } = require('./google-oauth-config');
 // Same pattern as src/ai/cloudflare-client.js (kept here so env.js has no app imports)
 const MODEL_ID_RE = /^@(cf|hf)\/[A-Za-z0-9._-]+\/[A-Za-z0-9._:-]+$/;
 
-/** Integer env var with bounds. */
-const intVar = (def, min, max) => zod.string().prefault(def)
+/**
+ * Audit BE-06: a blank value (an empty line copied from .env.example) means "unset, use the
+ * default" for non-secret settings. Credentials and secrets are deliberately NOT wrapped: a blank
+ * secret must still fail validation instead of falling back to a development default.
+ */
+const blankAsUnset = (schema) => zod.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v), schema);
+
+/** Integer env var with bounds; blank = default. */
+const intVar = (def, min, max) => blankAsUnset(zod.string().prefault(def)
   .transform(Number)
-  .pipe(zod.number().int().min(min).max(max));
+  .pipe(zod.number().int().min(min).max(max)));
+
+/** Number env var; blank = default; must be a finite number (NaN used to pass silently). */
+const numVar = (def) => blankAsUnset(zod.string().prefault(def)
+  .transform(Number)
+  .pipe(zod.number().refine(Number.isFinite, 'must be a number')));
 
 /** Optional string where a blank value (an empty line copied from .env.example) means unset. */
 const optionalVar = (schema) => zod.string().optional()
@@ -19,13 +31,13 @@ const optionalVar = (schema) => zod.string().optional()
   .pipe(schema.optional());
 
 const envSchema = zod.object({
-  PORT: zod.string().transform(Number).prefault('3000'),
-  NODE_ENV: zod.enum(['development', 'production', 'test']).default('development'),
+  PORT: numVar('3000'),
+  NODE_ENV: blankAsUnset(zod.enum(['development', 'production', 'test']).default('development')),
   DATABASE_URL: zod.string().url(),
   // Optional dedicated worker login (migration 013: documind_worker). Used only by the worker
   // process; when unset the worker keeps using DATABASE_URL (unchanged behaviour).
   WORKER_DATABASE_URL: zod.string().url().optional(),
-  DATABASE_POOL_MAX: zod.string().transform(Number).prefault('20'),
+  DATABASE_POOL_MAX: numVar('20'),
   // Phase 3.2 (H3/H4) bounds, in milliseconds; 0 switches a bound off.
   // Wait for a free pooled connection (API and worker) before failing with 503.
   DB_POOL_CONNECTION_TIMEOUT_MS: intVar('10000', 0, 600000),
@@ -43,15 +55,14 @@ const envSchema = zod.object({
   REDIS_URL: zod.string().url(),
   JWT_ACCESS_SECRET: zod.string().min(32),
   JWT_REFRESH_SECRET: zod.string().min(32),
-  JWT_ACCESS_EXPIRATION: zod.string().default('15m'),
-  JWT_REFRESH_EXPIRATION: zod.string().default('7d'),
-  COOKIE_SECRET: zod.string().min(16).default('documind_default_cookie_signing_secret_32chars'),
-  CORS_ORIGIN: zod.string().default('http://localhost:5173'),
+  JWT_ACCESS_EXPIRATION: blankAsUnset(zod.string().default('15m')),
+  JWT_REFRESH_EXPIRATION: blankAsUnset(zod.string().default('7d')),
+  CORS_ORIGIN: blankAsUnset(zod.string().default('http://localhost:5173')),
   // Session cookie SameSite attribute. Use 'None' when the frontend and API are on different
   // eTLD+1 origins (e.g. different subdomains of onrender.com); SameSite=None requires
   // Secure=true (HTTPS) which is automatic in production. Use 'Strict' (default) when both
   // are served from the same registered domain.
-  COOKIE_SAME_SITE: zod.enum(['Strict', 'Lax', 'None']).default('Strict'),
+  COOKIE_SAME_SITE: blankAsUnset(zod.enum(['Strict', 'Lax', 'None']).default('Strict')),
   // Public frontend origin used to build invitation links (e.g. https://documind.example.com).
   // Optional: when unset or empty, invitation APIs return the token only and no URL. Never
   // derived from request headers (Host-header injection). Rules: ./app-base-url.js
@@ -63,7 +74,7 @@ const envSchema = zod.object({
   MAILERSEND_API_KEY: optionalVar(zod.string()),
   EMAIL_FROM_ADDRESS: optionalVar(zod.string().email()),
   // Sender display name: no characters that could break the From header (MailerSend refuses < and >).
-  EMAIL_FROM_NAME: zod.string().max(100).regex(/^[^<>"\r\n]*$/, 'EMAIL_FROM_NAME must not contain <, >, " or line breaks').default('DocuMind'),
+  EMAIL_FROM_NAME: blankAsUnset(zod.string().max(100).regex(/^[^<>"\r\n]*$/, 'EMAIL_FROM_NAME must not contain <, >, " or line breaks').default('DocuMind')),
   EMAIL_TIMEOUT_MS: intVar('10000', 1000, 60000),
   EMAIL_VERIFICATION_TTL_HOURS: intVar('24', 1, 168),
   // Google sign-in (OAuth 2.0 / OpenID Connect, authorization-code flow + PKCE). Optional as a
@@ -71,32 +82,28 @@ const envSchema = zod.object({
   GOOGLE_CLIENT_ID: zod.string().optional(),
   GOOGLE_CLIENT_SECRET: zod.string().optional(),
   GOOGLE_CALLBACK_URL: zod.string().optional(),
-  PG_TENANT_SETTING: zod.string().default('app.current_tenant'),
-  MINIO_ENDPOINT: zod.string().default('localhost'),
-  MINIO_REGION: zod.string().default('us-east-1'),
-  MINIO_PORT: zod.string().transform(Number).prefault('9000'),
-  MINIO_CONSOLE_PORT: zod.string().transform(Number).prefault('9001'),
-  MINIO_ACCESS_KEY: zod.string().default('minioadmin'),
-  MINIO_SECRET_KEY: zod.string().default('minioadminpassword'),
-  MINIO_BUCKET: zod.string().default('documind-documents'),
-  MINIO_USE_SSL: zod.string().transform(val => val === 'true').prefault('false'),
-  MAX_FILE_SIZE_MB: zod.string().transform(Number).prefault('10'),
-  RABBITMQ_URL: zod.string().default('amqp://guest:guest@localhost:5672'),
-  RABBITMQ_HOST: zod.string().default('localhost'),
-  RABBITMQ_PORT: zod.string().transform(Number).prefault('5672'),
-  RABBITMQ_USER: zod.string().default('guest'),
-  RABBITMQ_PASSWORD: zod.string().default('guest'),
-  RABBITMQ_QUEUE: zod.string().default('documind.document.process'),
-  RABBITMQ_RETRY_QUEUE: zod.string().default('documind.document.process.retry'),
-  RABBITMQ_DLQ: zod.string().default('documind.document.process.dlq'),
-  RABBITMQ_EXCHANGE: zod.string().default('documind.document.exchange'),
-  CHUNK_SIZE: zod.string().transform(Number).prefault('1000'),
-  CHUNK_OVERLAP: zod.string().transform(Number).prefault('150'),
-  MAX_PROCESSING_ATTEMPTS: zod.string().transform(Number).prefault('3'),
-  MAX_EXTRACTED_TEXT_MB: zod.string().transform(Number).prefault('20'),
-  MAX_CHUNKS_PER_DOCUMENT: zod.string().transform(Number).prefault('5000'),
+  PG_TENANT_SETTING: blankAsUnset(zod.string().default('app.current_tenant')),
+  MINIO_ENDPOINT: blankAsUnset(zod.string().default('localhost')),
+  MINIO_REGION: blankAsUnset(zod.string().default('us-east-1')),
+  MINIO_PORT: numVar('9000'),
+  MINIO_ACCESS_KEY: blankAsUnset(zod.string().default('minioadmin')),
+  MINIO_SECRET_KEY: blankAsUnset(zod.string().default('minioadminpassword')),
+  MINIO_BUCKET: blankAsUnset(zod.string().default('documind-documents')),
+  MINIO_USE_SSL: blankAsUnset(zod.string().prefault('false').transform(val => val === 'true')),
+  // Audit DOC-13: uploads are buffered in memory, so the limit is bounded (was unbounded)
+  MAX_FILE_SIZE_MB: intVar('10', 1, 50),
+  RABBITMQ_URL: blankAsUnset(zod.string().default('amqp://guest:guest@localhost:5672')),
+  RABBITMQ_QUEUE: blankAsUnset(zod.string().default('documind.document.process')),
+  RABBITMQ_RETRY_QUEUE: blankAsUnset(zod.string().default('documind.document.process.retry')),
+  RABBITMQ_DLQ: blankAsUnset(zod.string().default('documind.document.process.dlq')),
+  RABBITMQ_EXCHANGE: blankAsUnset(zod.string().default('documind.document.exchange')),
+  CHUNK_SIZE: numVar('1000'),
+  CHUNK_OVERLAP: numVar('150'),
+  MAX_PROCESSING_ATTEMPTS: numVar('3'),
+  MAX_EXTRACTED_TEXT_MB: numVar('20'),
+  MAX_CHUNKS_PER_DOCUMENT: numVar('5000'),
   // Qdrant Vector Store
-  QDRANT_URL: zod.string().default('http://localhost:6333'),
+  QDRANT_URL: blankAsUnset(zod.string().default('http://localhost:6333')),
   // Versioned per embedding model: never point this at a collection holding another model's
   // vectors (the worker refuses to mix, retrieval filters on embedding_version).
   QDRANT_COLLECTION: zod.string().regex(/^[A-Za-z0-9_-]+$/).default('documind_chunks_cf_bge_base_v1'),
@@ -109,10 +116,12 @@ const envSchema = zod.object({
   CLOUDFLARE_API_TOKEN: zod.string().trim().default(''),
   CLOUDFLARE_API_BASE_URL: zod.string().url().default('https://api.cloudflare.com/client/v4'),
   CLOUDFLARE_LLM_MODEL: zod.string().regex(MODEL_ID_RE, 'Invalid Workers AI model id').default('@cf/meta/llama-3.3-70b-instruct-fp8-fast'),
-  CLOUDFLARE_LLM_MAX_TOKENS: intVar('256', 1, 8192),
+  // Audit RAG-04: 256 cut ordinary answers mid-sentence. Cost is per generated token, so only
+  // answers that need the room use it; a cut answer is marked in the UI (finishReason 'length').
+  CLOUDFLARE_LLM_MAX_TOKENS: intVar('1024', 1, 8192),
   CLOUDFLARE_EMBEDDING_MODEL: zod.string().regex(MODEL_ID_RE, 'Invalid Workers AI model id').default('@cf/baai/bge-base-en-v1.5'),
   CLOUDFLARE_EMBEDDING_DIMENSION: intVar('768', 1, 8192),
-  CLOUDFLARE_EMBEDDING_POOLING: zod.enum(['cls', 'mean']).default('cls'),
+  CLOUDFLARE_EMBEDDING_POOLING: blankAsUnset(zod.enum(['cls', 'mean']).default('cls')),
   CLOUDFLARE_EMBEDDING_BATCH_SIZE: intVar('50', 1, 100),
   // Phase 3.3 (H2): embedding batches in flight per document (default unchanged: 2). Neuron use
   // does not depend on it (same texts); only request rate does.
@@ -127,48 +136,59 @@ const envSchema = zod.object({
   CLOUDFLARE_RETRY_MAX_DELAY_MS: intVar('8000', 0, 120000),
   CLOUDFLARE_HEALTH_CACHE_TTL_MS: intVar('60000', 0, 3600000),
   // RAG Retrieval & Prompt Limits
-  RAG_TOP_K: zod.string().transform(Number).prefault('5'),
-  RAG_SCORE_THRESHOLD: zod.string().transform(Number).prefault('0.0'),
-  RAG_MAX_CONTEXT_CHARS: zod.string().transform(Number).prefault('15000'),
-  RAG_MAX_QUESTION_LENGTH: zod.string().transform(Number).prefault('1000'),
+  RAG_TOP_K: numVar('5'),
+  RAG_SCORE_THRESHOLD: numVar('0.0'),
+  RAG_MAX_CONTEXT_CHARS: numVar('15000'),
+  RAG_MAX_QUESTION_LENGTH: numVar('1000'),
   // Redis cache for question embeddings (seconds); 0 disables it
-  RAG_EMBEDDING_CACHE_TTL_SECONDS: zod.string().transform(Number).prefault('3600'),
+  RAG_EMBEDDING_CACHE_TTL_SECONDS: numVar('3600'),
   // Conversation / Chat Configuration
-  MAX_CONVERSATION_MESSAGES: zod.string().transform(Number).prefault('10'),
-  MAX_CONVERSATION_CONTEXT_CHARS: zod.string().transform(Number).prefault('4000'),
-  CHAT_MAX_QUESTION_LENGTH: zod.string().transform(Number).prefault('1000'),
-  CHAT_RATE_LIMIT: zod.string().transform(Number).prefault('20'),
+  MAX_CONVERSATION_MESSAGES: numVar('10'),
+  MAX_CONVERSATION_CONTEXT_CHARS: numVar('4000'),
+  CHAT_MAX_QUESTION_LENGTH: numVar('1000'),
+  CHAT_RATE_LIMIT: numVar('20'),
   // Phase 5.2 (M3): uploads + reprocess requests per user, per organization, per hour.
   DOCUMENT_INGEST_RATE_LIMIT: intVar('30', 1, 10000),
-  CHAT_RATE_WINDOW: zod.string().transform(Number).prefault('60000'),
+  CHAT_RATE_WINDOW: numVar('60000'),
   // SSE Streaming Configuration
-  SSE_HEARTBEAT_INTERVAL_MS: zod.string().transform(Number).prefault('15000'),
-  CHAT_STREAM_TIMEOUT_MS: zod.string().transform(Number).prefault('120000'),
-  MAX_STREAMED_RESPONSE_CHARS: zod.string().transform(Number).prefault('10000'),
+  SSE_HEARTBEAT_INTERVAL_MS: numVar('15000'),
+  CHAT_STREAM_TIMEOUT_MS: numVar('120000'),
+  MAX_STREAMED_RESPONSE_CHARS: numVar('10000'),
 
   // Observability (Step 13)
-  METRICS_ENABLED: zod.enum(['true', 'false']).default('true').transform(v => v === 'true'),
+  METRICS_ENABLED: blankAsUnset(zod.enum(['true', 'false']).default('true').transform(v => v === 'true')),
   // Optional bearer token for GET /metrics. When empty, /metrics is only served to loopback/private-network clients.
   METRICS_TOKEN: zod.string().default(''),
-  LOG_LEVEL: zod.enum(['debug', 'info', 'warn', 'error', 'silent']).optional(),
-  LOG_FORMAT: zod.enum(['json', 'pretty']).default('json'),
-  WORKER_METRICS_PORT: zod.string().transform(Number).prefault('9464'),
-  HEALTH_CHECK_TIMEOUT_MS: zod.string().transform(Number).prefault('2000'),
+  LOG_LEVEL: blankAsUnset(zod.enum(['debug', 'info', 'warn', 'error', 'silent']).optional()),
+  LOG_FORMAT: blankAsUnset(zod.enum(['json', 'pretty']).default('json')),
+  WORKER_METRICS_PORT: numVar('9464'),
+  HEALTH_CHECK_TIMEOUT_MS: numVar('2000'),
   // Phase 4.2: the worker's /health/ready PostgreSQL check (the API keeps HEALTH_CHECK_TIMEOUT_MS).
   WORKER_READY_DB_TIMEOUT_MS: intVar('5000', 100, 60000),
-  QDRANT_TIMEOUT_MS: zod.string().transform(Number).prefault('30000'),
-  JOB_LOCK_TIMEOUT_MINUTES: zod.string().transform(Number).prefault('30'),
+  QDRANT_TIMEOUT_MS: numVar('30000'),
+  JOB_LOCK_TIMEOUT_MINUTES: numVar('30'),
+  // Audit DOC-03: wait between processing attempts = base × 4^(attempt-1), capped (30 s, 2 min,
+  // 8 min, ...), so a short Qdrant / B2 / Workers AI outage does not fail the document.
+  JOB_RETRY_BASE_DELAY_MS: intVar('30000', 0, 600000),
+  JOB_RETRY_MAX_DELAY_MS: intVar('600000', 0, 1200000),
+  // Audit DOC-07: the API retries a failed direct publish once after this delay.
+  DOCUMENT_PUBLISH_RETRY_DELAY_MS: intVar('5000', 0, 25000),
+  // Audit BE-09: requests per minute per signed-in user across the authenticated API
+  API_USER_RATE_LIMIT: intVar('600', 10, 100000),
+  // Audit RAG-07: Workers AI cost controls (src/ai/usage-guard.js)
+  CHAT_MAX_CONCURRENT_STREAMS: intVar('2', 1, 20),
+  AI_DAILY_ORG_QUESTION_LIMIT: intVar('0', 0, 1000000), // questions per organization per UTC day; 0 = off
+  // Audit INF-07: /health/ready reports worker_backlog down past this wait (seconds)
+  WORKER_BACKLOG_ALERT_SECONDS: intVar('900', 60, 86400),
   // Phase 4.4 (R2): one shared schedule for the worker's outbox relay + stale-job sweep (default
   // 30 min). Both also run at worker startup and after every RabbitMQ reconnect (R1).
   WORKER_MAINTENANCE_INTERVAL_MS: intVar('1800000', 1000, 86400000),
   // Deprecated since Phase 4.4: no longer read (replaced by WORKER_MAINTENANCE_INTERVAL_MS). Still
   // accepted so existing environments and runbooks keep validating.
-  OUTBOX_RELAY_INTERVAL_MS: zod.string().transform(Number).prefault('15000'),
-  JOB_RECOVERY_INTERVAL_MS: zod.string().transform(Number).prefault('60000'),
   // Stale-job recovery: how many abandoned jobs one sweep handles
-  JOB_RECOVERY_BATCH_SIZE: zod.string().transform(Number).prefault('50'),
+  JOB_RECOVERY_BATCH_SIZE: numVar('50'),
   // Deliveries whose job lookup keeps failing (database errors) are dead-lettered after this many
-  JOB_LOOKUP_MAX_ATTEMPTS: zod.string().transform(Number).prefault('5'),
+  JOB_LOOKUP_MAX_ATTEMPTS: numVar('5'),
 
   // Production deployment (Step 14)
   // Express "trust proxy": number of reverse-proxy hops in front of the API (1 = Nginx only).
@@ -193,7 +213,6 @@ const envSchema = zod.object({
 
 // Secrets that must never reach production with their built-in development defaults.
 const DEV_DEFAULTS = {
-  COOKIE_SECRET: 'documind_default_cookie_signing_secret_32chars',
   MINIO_ACCESS_KEY: 'minioadmin',
   MINIO_SECRET_KEY: 'minioadminpassword',
 };

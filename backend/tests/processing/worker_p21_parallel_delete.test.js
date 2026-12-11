@@ -133,17 +133,19 @@ describe('P2-1: old-vector delete overlapped with embedding', () => {
     for (const p of points) expect(p.payload).toMatchObject({ organization_id: A.orgId, document_id: doc.id, embedding_version: embeddingService.version });
   });
 
-  test('reprocess of a document with live chunks stays sequential: delete only after embedding succeeded', async () => {
+  test('reprocess of a document with live chunks: stale vectors are deleted only after the commit (DOC-05)', async () => {
     const doc = await uploadedDoc(A);
     expect((await deliver((await newJob(A, doc)).payload)).settled).toEqual(['ack']);
     const firstIds = await committedChunks(doc.id);
     expect(firstIds.length).toBeGreaterThan(0);
 
     const { payload } = await newJob(A, doc);
-    const { events } = traceCalls({ deleteDelayMs: 50, embedDelayMs: 100 });
+    const { events, del } = traceCalls({ deleteDelayMs: 50, embedDelayMs: 100 });
     const { settled, summary } = await deliver(payload);
     expect(settled).toEqual(['ack']);
-    expect(events).toEqual(['embed:start', 'embed:end', 'delete:start', 'delete:end', 'upsert:start']);
+    expect(events).toEqual(['embed:start', 'embed:end', 'upsert:start', 'delete:start', 'delete:end']);
+    expect(del).toHaveBeenCalledTimes(1);
+    expect(del.mock.calls[0][0].exceptIds.slice().sort()).toEqual(await committedChunks(doc.id));
     expect(summary.counts.qdrantDeleteOverlapped).toBe(0);
     const ids = await committedChunks(doc.id);
     expect(ids).not.toEqual(firstIds); // fresh chunk ids …

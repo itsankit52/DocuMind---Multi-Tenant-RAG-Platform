@@ -1,18 +1,22 @@
 /**
- * /verify-email — uses the sign-up confirmation link (Phase 5.2). Public route.
+ * /verify-email — uses the sign-up confirmation link and sets the password (Phase 5.2, audit
+ * SEC-02). Public route.
  *
  * Links look like /verify-email#token=RAW_TOKEN. The fragment never reaches a server; it is read
- * once, removed from the address bar at once, and sent in one POST. Never stored or logged.
+ * once, removed from the address bar at once, kept only in component memory, and sent in one
+ * POST together with the password chosen here. Never stored or logged. The password is chosen on
+ * this page rather than at sign-up, so only the person who controls the mailbox can set it.
  * The backend answers every unusable link (unknown, used, expired) with the same 400.
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { authApi } from '../api/endpoints';
-import { Alert, Spinner } from '../components/Feedback';
+import { Alert } from '../components/Feedback';
 import { AuthCard } from './AuthPages';
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+const INVALID_LINK_RE = /link is invalid or has expired/i;
 
 /** Token from the current URL fragment, which is removed from the address bar; or null. */
 function takeTokenFromUrl(win = window) {
@@ -24,41 +28,74 @@ function takeTokenFromUrl(win = window) {
 }
 
 export function VerifyEmailPage() {
-  const [state, setState] = useState({ status: 'verifying' }); // verifying | done | invalid | error
-  const started = useRef(false);
+  const [state, setState] = useState({ status: 'reading' }); // reading | form | done | invalid
+  const [form, setForm] = useState({ password: '', confirm: '' });
+  const [error, setError] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const token = useRef(null);
 
   useEffect(() => {
-    if (started.current) return; // StrictMode: one request only
-    started.current = true;
-    const token = takeTokenFromUrl();
-    if (!token) {
-      setState({ status: 'invalid' });
-      return;
-    }
-    authApi.verifyEmail(token).then(
-      (result) => setState({ status: 'done', created: Boolean(result?.created) }),
-      (err) => setState(err.status === 400 ? { status: 'invalid' } : { status: 'error', error: err }),
-    );
+    // StrictMode runs this twice: the second run finds the fragment already removed and must
+    // keep the token read by the first one.
+    if (token.current) return;
+    token.current = takeTokenFromUrl();
+    setState({ status: token.current ? 'form' : 'invalid' });
   }, []);
 
-  if (state.status === 'verifying') {
-    return <AuthCard title="Confirming your email"><Spinner label="Confirming your email…" /></AuthCard>;
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+
+  const onSubmit = async (e) => {
+    e.preventDefault();
+    if (submitting) return;
+    if (form.password.length < 8) return setError({ message: 'Password must be at least 8 characters.' });
+    if (form.password.length > 128) return setError({ message: 'Password must be at most 128 characters.' });
+    if (form.password !== form.confirm) return setError({ message: 'Passwords do not match.' });
+    setSubmitting(true);
+    setError(null);
+    try {
+      const result = await authApi.verifyEmail(token.current, form.password);
+      setState({ status: 'done', created: Boolean(result?.created) });
+    } catch (err) {
+      if (err.status === 400 && INVALID_LINK_RE.test(err.message || '')) setState({ status: 'invalid' });
+      else setError(err);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (state.status === 'reading') return null;
+  if (state.status === 'form') {
+    return (
+      <AuthCard title="Choose your password">
+        <p>Your email address is almost confirmed. Choose the password for your new account.</p>
+        <form onSubmit={onSubmit} noValidate className="form">
+          <label className="field-label" htmlFor="verify-password">Password</label>
+          <input id="verify-password" className="input" type="password" autoComplete="new-password"
+            value={form.password} onChange={set('password')} required />
+          <label className="field-label" htmlFor="verify-confirm">Confirm password</label>
+          <input id="verify-confirm" className="input" type="password" autoComplete="new-password"
+            value={form.confirm} onChange={set('confirm')} required />
+          <Alert error={error} />
+          <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
+            {submitting ? 'Creating account…' : 'Create account'}
+          </button>
+        </form>
+      </AuthCard>
+    );
   }
   if (state.status === 'done') {
     return (
       <AuthCard title="Email confirmed">
         <Alert tone="success" message={state.created
-          ? 'Your account is ready. Sign in with the password you chose.'
-          : 'This email address already has an account. Sign in to continue.'} />
+          ? 'Your account is ready. Sign in with the password you just chose.'
+          : 'This email address already has an account, so no password was changed. Sign in to continue.'} />
         <Link to="/login" className="btn btn-primary btn-block">Sign in</Link>
       </AuthCard>
     );
   }
   return (
     <AuthCard title="Link not valid">
-      {state.status === 'invalid'
-        ? <Alert message="This confirmation link is invalid, already used or expired. Sign up again to get a new link." />
-        : <Alert error={state.error} />}
+      <Alert message="This confirmation link is invalid, already used or expired. Sign up again to get a new link." />
       <Link to="/register" className="btn btn-secondary btn-block">Sign up again</Link>
       <p className="auth-switch">Already confirmed? <Link to="/login">Sign in</Link></p>
     </AuthCard>

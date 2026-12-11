@@ -64,7 +64,10 @@ function listZipEntries(buf) {
 
 // Decompression-bomb limits. A real Word document expands a few times its size; a crafted
 // ZIP can expand a thousandfold and exhaust the worker's memory inside the DOCX parser.
-const MAX_UNCOMPRESSED_BYTES = 150 * 1024 * 1024;
+// Audit DOC-11: 50 MB (was 150 MB, large next to a 512 MB worker). Uploads are at most
+// MAX_FILE_SIZE_MB (10 MB) and extracted text at most MAX_EXTRACTED_TEXT_MB (20 MB); images inside
+// a DOCX are already compressed, so real documents stay far below this.
+const MAX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
 const MAX_RATIO = 200; // per entry, for entries larger than 1 MB uncompressed
 
 /**

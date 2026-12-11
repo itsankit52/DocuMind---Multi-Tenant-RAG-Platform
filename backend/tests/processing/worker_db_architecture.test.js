@@ -119,11 +119,11 @@ describe('migration 013: catalog', () => {
     expect(error && ['28P01', '28000'].includes(error.code)).toBe(true);
   });
 
-  test('documind_worker direct privileges: SELECT and UPDATE on outbox_events only', async () => {
+  test('documind_worker direct privileges: SELECT, UPDATE and (migration 025, retention) DELETE on outbox_events only', async () => {
     const { rows } = await pool.query(
       `SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) AS p FROM information_schema.role_table_grants
        WHERE grantee = 'documind_worker' AND table_schema = 'public' GROUP BY table_name`);
-    expect(rows).toEqual([{ table_name: 'outbox_events', p: 'SELECT,UPDATE' }]);
+    expect(rows).toEqual([{ table_name: 'outbox_events', p: 'DELETE,SELECT,UPDATE' }]);
     const { rows: [cols] } = await pool.query("SELECT count(*)::int AS n FROM information_schema.column_privileges WHERE grantee = 'documind_worker'");
     expect(cols.n).toBeGreaterThan(0); // table grants imply column entries; checked below that none exist elsewhere
     const { rows: elsewhere } = await pool.query(
@@ -131,7 +131,7 @@ describe('migration 013: catalog', () => {
     expect(elsewhere).toEqual([]);
   });
 
-  test('documind_worker_router: NOLOGIN, no members, reads five job columns (013) and five document columns (020) via SELECT-only policies', async () => {
+  test('documind_worker_router: NOLOGIN, no members, reads six job columns (013, next_attempt_at: 026) and five document columns (020) via SELECT-only policies', async () => {
     const { rows: [r] } = await pool.query(
       "SELECT rolcanlogin, rolsuper, rolbypassrls, (SELECT count(*)::int FROM pg_auth_members WHERE roleid = 'documind_worker_router'::regrole AND NOT (member = (SELECT datdba FROM pg_database WHERE datname = current_database()) AND NOT (SELECT rolsuper FROM pg_roles WHERE oid = (SELECT datdba FROM pg_database WHERE datname = current_database())))) AS members FROM pg_roles WHERE rolname = 'documind_worker_router'");
     expect(r).toEqual({ rolcanlogin: false, rolsuper: false, rolbypassrls: false, members: 0 });
@@ -139,7 +139,7 @@ describe('migration 013: catalog', () => {
       `SELECT table_name, column_name, privilege_type FROM information_schema.column_privileges
        WHERE grantee = 'documind_worker_router' ORDER BY table_name, column_name`);
     expect(cols.map(c => [c.table_name, c.column_name, c.privilege_type])).toEqual([
-      ...['id', 'locked_at', 'organization_id', 'status', 'updated_at'].map(c => ['document_processing_jobs', c, 'SELECT']),
+      ...['id', 'locked_at', 'next_attempt_at', 'organization_id', 'status', 'updated_at'].map(c => ['document_processing_jobs', c, 'SELECT']),
       ...['cleanup_attempts', 'cleanup_completed_at', 'deleted_at', 'id', 'organization_id'].map(c => ['documents', c, 'SELECT']),
     ]);
     const { rows: pol } = await pool.query(
@@ -229,7 +229,10 @@ describe('recovery: atomic per job, each in its own tenant', () => {
     const real = outboxRepo.createEvent;
     jest.spyOn(outboxRepo, 'createEvent').mockImplementation((client, e) => (
       e.payload.jobId === jB.id ? Promise.reject(new Error('outbox insert failed')) : real(client, e)));
-    await expect(recoverStaleJobs()).rejects.toThrow('outbox insert failed');
+    // Audit WRK-03: the failing job is counted and logged; the sweep itself does not throw
+    const first = await recoverStaleJobs();
+    expect(first.errors).toBe(1);
+    expect(first.jobs.map(j => j.id)).toEqual([jA.id]);
 
     expect((await jobRow(jA.id)).status).toBe('retrying');
     expect(await outboxFor(jA.id)).toEqual([{ organization_id: A.orgId }]);

@@ -1,6 +1,9 @@
 {
   "name": "documind-backend",
   "version": "1.0.0",
+  "engines": {
+    "node": ">=24"
+  },
   "description": "DocuMind Multi-Tenant RAG Backend",
   "main": "src/server.js",
   "type": "commonjs",
@@ -35,7 +38,7 @@
     "mammoth": "^1.12.3",
     "minio": "^8.0.7",
     "multer": "^2.5.0",
-    "pdfjs-dist": "^3.11.174",
+    "pdfjs-dist": "^4.10.38",
     "pg": "^8.23.0",
     "prom-client": "^15.1.3",
     "redis": "^4.7.0",

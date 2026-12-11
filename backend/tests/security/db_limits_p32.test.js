@@ -171,8 +171,12 @@ describe('configuration (pure)', () => {
     ]);
   });
 
-  test('the worker gets no limits; 0 switches a limit off', () => {
-    expect(transactionLimitStatements('worker', env)).toEqual([]);
+  test('the worker gets only an idle limit of JOB_LOCK_TIMEOUT_MINUTES (audit DOC-04); 0 switches a limit off', () => {
+    expect(transactionLimitStatements('worker', env)).toEqual(['SET LOCAL idle_in_transaction_session_timeout = 1800000']);
+    expect(transactionLimitStatements('worker', { JOB_LOCK_TIMEOUT_MINUTES: 0 })).toEqual([]);
+    expect(transactionLimitStatements('worker', { JOB_LOCK_TIMEOUT_MINUTES: '1; DROP TABLE users' })).toEqual([]);
+    expect(transactionLimitStatements('worker', { JOB_LOCK_TIMEOUT_MINUTES: 1.5 })).toEqual([]);
+    expect(transactionLimitStatements('worker', { JOB_LOCK_TIMEOUT_MINUTES: 10 ** 9 })).toEqual(['SET LOCAL idle_in_transaction_session_timeout = 2147483647']);
     expect(transactionLimitStatements(undefined, {
       DB_API_STATEMENT_TIMEOUT_MS: 0, DB_API_LOCK_TIMEOUT_MS: 5000, DB_API_IDLE_TX_TIMEOUT_MS: 0,
     })).toEqual(['SET LOCAL lock_timeout = 5000']);
@@ -244,9 +248,9 @@ describe('API tenant transactions carry the limits (one round trip, no leak)', (
     expect(row).toMatchObject({ usr: 'documind_app', st: '15s', lt: '5s', it: '1min' });
   });
 
-  test('the worker process role gets no limits (its job transaction is deliberately long)', async () => {
+  test('the worker process role gets no statement/lock limit, only the job idle limit (DOC-04)', async () => {
     const row = await withProcessRole('worker', () => withTenantTransaction(A.orgId, async (c) => (await c.query(limitsQuery)).rows[0]));
-    expect(row).toMatchObject({ usr: 'documind_app', st: '0', lt: '0', it: '0' });
+    expect(row).toMatchObject({ usr: 'documind_app', st: '0', lt: '0', it: '30min' });
   });
 
   test('RLS still isolates tenants under the new preamble', async () => {

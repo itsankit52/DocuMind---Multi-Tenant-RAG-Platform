@@ -8,6 +8,7 @@ const router = express.Router();
 const ragService = require('./rag.service');
 const { checkRole } = require('../middleware/rbac');
 const AppError = require('../utils/AppError');
+const usageGuard = require('../ai/usage-guard');
 
 /**
  * POST /api/rag/query
@@ -18,6 +19,7 @@ router.post(
   '/query',
   checkRole(['admin', 'member', 'viewer']),
   async (req, res, next) => {
+    let refund = null;
     try {
       const { question, topK, scoreThreshold, documentIds } = req.body;
 
@@ -29,6 +31,7 @@ router.post(
       const orgId = res.locals.tenantId || req.tenantId;
       const userId = req.user.id;
 
+      refund = await usageGuard.consumeDailyQuestion(orgId); // audit RAG-07
       const result = await ragService.answerQuestion({
         organizationId: orgId,
         userId,
@@ -43,6 +46,8 @@ router.post(
         data: result,
       });
     } catch (err) {
+      // A request refused before any AI work (4xx) gives its daily-budget unit back
+      if (refund && err && err.statusCode >= 400 && err.statusCode < 500) await refund();
       next(err);
     }
   }

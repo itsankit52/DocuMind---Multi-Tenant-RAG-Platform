@@ -25,6 +25,17 @@ const REDACTIONS = [
 ];
 
 const MAX_STRING = 2000;
+const MAX_FRAMES = 6;
+
+/**
+ * Audit INF-07: where an error came from, without its message line (which can carry user data):
+ * only the first MAX_FRAMES '    at fn (file:line:col)' lines of the stack, or undefined.
+ */
+function stackFrames(err) {
+  if (typeof err.stack !== 'string') return undefined;
+  const frames = err.stack.split('\n').filter(l => /^\s+at /.test(l)).slice(0, MAX_FRAMES).map(l => redactString(l.trim()));
+  return frames.length ? frames : undefined;
+}
 
 const contextStore = new AsyncLocalStorage();
 
@@ -39,7 +50,7 @@ function sanitize(value, depth = 0) {
   if (typeof value === 'string') return redactString(value);
   if (typeof value === 'number' || typeof value === 'boolean') return value;
   if (value instanceof Error) {
-    return { type: value.name, message: redactString(value.message), code: value.code };
+    return { type: value.name, message: redactString(value.message), code: value.code, frames: stackFrames(value) };
   }
   if (depth > 4) return '[depth]';
   if (Array.isArray(value)) return value.slice(0, 20).map(v => sanitize(v, depth + 1));

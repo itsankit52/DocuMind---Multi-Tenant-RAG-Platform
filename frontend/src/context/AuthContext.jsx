@@ -14,6 +14,8 @@ import { sessionNotKeptError, setActiveOrganizationId, setSessionExpiredHandler 
 const AuthContext = createContext(null);
 const ORG_PREF_KEY = 'documind.activeOrganization'; // non-secret UI preference only
 
+// Also a hint that this browser had a signed-in user (set on sign-in, cleared on sign-out). Used
+// only to choose what to show while /auth/me is pending (audit FE-02), never for access.
 function readOrgPreference() {
   try { return window.localStorage.getItem(ORG_PREF_KEY); } catch { return null; }
 }
@@ -35,6 +37,10 @@ export function AuthProvider({ children }) {
   // Whether a signed-in user was loaded. "Session expired" is only meaningful for a user who
   // had a session: an anonymous first visit also 401s on /auth/me (and on the refresh attempt).
   const hadUser = useRef(false);
+  // Audit FE-15: tabs of this app share one cookie session; tell the others when it starts or
+  // ends. Only an event name is sent, never user data.
+  const sessionChannel = useRef(null);
+  const announce = (type) => { try { sessionChannel.current?.postMessage({ type }); } catch { /* closed */ } };
 
   const applyOrganization = useCallback((id) => {
     setActiveOrganizationId(id);
@@ -69,6 +75,7 @@ export function AuthProvider({ children }) {
       const result = await loadMe(shared);
       if (!mounted.current) return null;
       const orgs = result?.organizations || [];
+      if (!hadUser.current && result?.user) announce('signed-in');
       hadUser.current = !!result?.user;
       setUser(result?.user || null);
       setOrganizations(orgs);
@@ -79,15 +86,31 @@ export function AuthProvider({ children }) {
       applyOrganization(current ? current.organization_id : null);
       return result;
     } catch (err) {
+      // Audit FE-04: only the server saying "no session" (401) signs the user out. A 5xx, 429,
+      // timeout or network failure says nothing about the session: keep it, report the error.
+      if (err.status !== 401) throw err;
       if (mounted.current) {
-        const expired = err.status === 401 && hadUser.current;
+        const expired = hadUser.current;
         clearSession();
         if (expired) setSessionExpired(true);
       }
-      if (err.status && err.status !== 401) throw err;
       return null;
     }
   }, [applyOrganization, clearSession, loadMe]);
+
+  // Start-up load. A failure other than 401 is kept in bootError so protected pages can offer a
+  // retry instead of sending a possibly signed-in user to the login page (FE-04).
+  const [bootError, setBootError] = useState(null);
+  const loadSession = useCallback(() => refreshUser({ shared: true })
+    .then(() => { if (mounted.current) setBootError(null); })
+    .catch((err) => { if (mounted.current) setBootError(err); })
+    .finally(() => { if (mounted.current) setLoading(false); }), [refreshUser]);
+
+  const retrySession = useCallback(() => {
+    setBootError(null);
+    setLoading(true);
+    return loadSession();
+  }, [loadSession]);
 
   useEffect(() => {
     mounted.current = true;
@@ -96,14 +119,28 @@ export function AuthProvider({ children }) {
       clearSession();
       if (expired) setSessionExpired(true);
     });
-    refreshUser({ shared: true })
-      .catch(() => {})
-      .finally(() => { if (mounted.current) setLoading(false); });
+    loadSession();
+    let channel = null;
+    if (typeof BroadcastChannel === 'function') {
+      channel = new BroadcastChannel('documind-session');
+      channel.onmessage = (e) => {
+        const type = e.data?.type;
+        if (type === 'signed-out' && hadUser.current) {
+          clearSession(); // signed out on purpose elsewhere: not "session expired"
+          setSessionExpired(false);
+        } else if (type === 'signed-in' && !hadUser.current) {
+          refreshUser().catch(() => {});
+        }
+      };
+      sessionChannel.current = channel;
+    }
     return () => {
       mounted.current = false;
       setSessionExpiredHandler(null);
+      if (channel) channel.close();
+      sessionChannel.current = null;
     };
-  }, [refreshUser, clearSession]);
+  }, [loadSession, clearSession, refreshUser]);
 
   // Called only after the server ACCEPTED the credentials. If /auth/me still has no session
   // at that point, the browser dropped the session cookie (third-party cookie blocking):
@@ -121,15 +158,24 @@ export function AuthProvider({ children }) {
 
   // Phase 5.2: sign-up only emails a confirmation link; the account exists (and the user can sign
   // in) after the link is used on /verify-email. No session is started here.
-  const register = useCallback(async ({ email, password, fullName }) => {
-    await authApi.register({ email, password, fullName: fullName || undefined });
+  // Audit SEC-02: no password here; it is chosen on the emailed link (/verify-email).
+  const register = useCallback(async ({ email, fullName }) => {
+    await authApi.register({ email, fullName: fullName || undefined });
   }, []);
 
+  // Audit FE-05: the session cookies are HttpOnly, so only the server can end the session. If the
+  // call fails, the session is still live: stay signed in and let the caller show the error.
+  // A 401 means there is no session any more, which is what signing out wanted.
   const logout = useCallback(async () => {
-    try { await authApi.logout(); } catch { /* clear local state regardless */ }
+    try {
+      await authApi.logout();
+    } catch (err) {
+      if (err.status !== 401) throw err;
+    }
     writeOrgPreference(null); // an explicit sign-out forgets this browser's org preference
     clearSession();
     setSessionExpired(false);
+    announce('signed-out');
   }, [clearSession]);
 
   const selectOrganization = useCallback(async (id) => {
@@ -165,6 +211,9 @@ export function AuthProvider({ children }) {
     role: activeOrganization?.role || null,
     isAuthenticated: !!user,
     loading,
+    bootError,
+    retrySession,
+    likelySignedIn: !!readOrgPreference(),
     sessionExpired,
     googleSignInEnabled,
     login,
@@ -174,7 +223,7 @@ export function AuthProvider({ children }) {
     selectOrganization,
     createOrganization,
     joinOrganization,
-  }), [user, organizations, activeOrganization, loading, sessionExpired, googleSignInEnabled,
+  }), [user, organizations, activeOrganization, loading, bootError, retrySession, sessionExpired, googleSignInEnabled,
     login, register, logout, refreshUser, selectOrganization, createOrganization, joinOrganization]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

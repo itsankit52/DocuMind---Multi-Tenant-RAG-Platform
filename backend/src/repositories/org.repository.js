@@ -45,7 +45,7 @@ class OrgRepository {
       await client.query('COMMIT');
       return org;
     } catch (error) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
       throw error;
     } finally {
       client.release();
@@ -243,14 +243,19 @@ class OrgRepository {
       await client.query('COMMIT');
       return org;
     } catch (error) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
       throw this.toLockTimeoutError(error) || error;
     } finally {
       client.release();
     }
   }
 
-  async setMemberRole({ organizationId, actorId, userId, role }) {
+  /**
+   * Change an active member's role. Audit BE-08: the MEMBER_ROLE_CHANGE entry is written in the
+   * same transaction (as removeMember does), so a role never changes unaudited.
+   * @param {object} [params.auditMetadata] extra audit fields (e.g. the email the admin entered)
+   */
+  async setMemberRole({ organizationId, actorId, userId, role, auditMetadata = {} }) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
@@ -282,10 +287,20 @@ class OrgRepository {
         [organizationId, userId, role.toLowerCase()]
       );
 
+      await client.query('SET LOCAL ROLE documind_app');
+      await client.query('SELECT set_config($1, $2, true)', [env.PG_TENANT_SETTING, organizationId]);
+      await auditRepo.log({
+        organizationId,
+        actorId,
+        action: 'MEMBER_ROLE_CHANGE',
+        resourceId: userId,
+        metadata: { ...auditMetadata, previousRole: current.role, role: membership.role },
+      }, client);
+
       await client.query('COMMIT');
       return { membership, previousRole: current.role };
     } catch (error) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
       throw this.toLockTimeoutError(error) || error;
     } finally {
       client.release();
@@ -344,7 +359,7 @@ class OrgRepository {
       await client.query('COMMIT');
       return { userId, role: current.role };
     } catch (error) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
       throw this.toLockTimeoutError(error) || error;
     } finally {
       client.release();

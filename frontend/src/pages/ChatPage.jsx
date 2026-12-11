@@ -48,10 +48,9 @@ export function ChatPage() {
     }
   };
 
-  const onNew = async () => {
-    const conv = await createConversation();
-    if (conv) navigate(`/chat/${conv.id}`);
-  };
+  // Audit FE-15: "New" opens a blank conversation; it is created (and titled) by its first
+  // question (onSend), so repeated clicks no longer leave empty conversations behind.
+  const onNew = () => navigate('/chat');
 
   const onDelete = async (id) => {
     await convs.remove(id);
@@ -122,12 +121,23 @@ function MessageList({ chat, hasConversation }) {
     stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
   };
 
+  // Audit FE-13: opening another conversation, or sending a question, always shows the bottom
+  // (the user's new message and the answer), even if they had scrolled up before.
+  const conversationId = chat.conversation?.id;
+  useEffect(() => { stickToBottom.current = true; }, [conversationId]);
+  // Counted, not compared by id: a sent message's temporary id is replaced by the server id
+  // when the stream starts, which must not pull a reader who scrolled up back down.
+  const userCount = useRef(0);
+  const users = chat.messages.reduce((n, m) => n + (m.role === 'user' ? 1 : 0), 0);
+  if (users > userCount.current) stickToBottom.current = true;
+  userCount.current = users;
+
   // Follow new tokens while the user is at the bottom; don't yank them if they scrolled up.
   // Scroll only the list itself (scrollIntoView would also scroll the page on small screens).
   useEffect(() => {
     const el = listRef.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [chat.messages]);
+  }, [chat.messages, chat.loading]);
 
   if (chat.loading) return <div className="message-list"><Spinner label="Loading messages…" /></div>;
 
@@ -196,6 +206,9 @@ const Message = memo(function Message({ message, onRetry, canRetry }) {
       <div className="message-meta">
         {message.createdAt && message.status !== 'streaming' && <time dateTime={message.createdAt}>{formatTime(message.createdAt)}</time>}
         {message.status === 'stopped' && <span className="muted">Generation stopped — this answer was not saved.</span>}
+        {message.status === 'complete' && message.truncated && (
+          <span className="muted">This answer reached the length limit and may be incomplete.</span>
+        )}
         {(message.status === 'error' || message.status === 'failed') && (
           <span className="message-error" role="alert">
             {message.errorMessage || 'Something went wrong.'}
@@ -207,15 +220,30 @@ const Message = memo(function Message({ message, onRetry, canRetry }) {
   );
 });
 
-/** Phase 5.4: ready documents of the organization, for the "Ask about" scope. Fails quietly. */
+const SCOPE_PAGE_SIZE = 100; // the backend's maximum page size
+const SCOPE_MAX_PAGES = 5;
+
+/**
+ * Phase 5.4: ready documents of the organization, for the "Ask about" scope. Fails quietly.
+ * Audit FE-15: asks the server for ready documents only, sorted by name, and pages through
+ * them (up to 500); it used to show only the ready ones among the newest 50 documents.
+ */
 function useReadyDocuments(organizationId) {
   const [docs, setDocs] = useState([]);
   useEffect(() => {
     let live = true;
     setDocs([]);
     if (!organizationId) return undefined;
-    Promise.resolve().then(() => documentApi.list({ page: 1, limit: 50 }))
-      .then(r => live && setDocs((r?.documents || []).filter(d => d.status === 'ready')), () => {});
+    (async () => {
+      const all = [];
+      for (let page = 1; page <= SCOPE_MAX_PAGES; page += 1) {
+        const r = await documentApi.list({ page, limit: SCOPE_PAGE_SIZE, status: 'ready', sort: 'name' });
+        const batch = r?.documents || [];
+        all.push(...batch.filter(d => d.status === 'ready'));
+        if (batch.length < SCOPE_PAGE_SIZE) break;
+      }
+      if (live) setDocs(all);
+    })().catch(() => {});
     return () => { live = false; };
   }, [organizationId]);
   return docs;
@@ -271,7 +299,7 @@ function Composer({ organizationId, onSend, onStop, streaming, disabled }) {
             <span className="visually-hidden">Ask about</span>
             <select className="input input-sm" aria-label="Ask about" value={scopeValid ? scope : ''} onChange={e => setScope(e.target.value)} disabled={disabled}>
               <option value="">All documents</option>
-              {readyDocs.map(d => <option key={d.id} value={d.id}>{d.original_name || d.filename}</option>)}
+              {readyDocs.map(d => <option key={d.id} value={d.id}>{d.filename || d.original_name}</option>)}
             </select>
           </label>
         )}

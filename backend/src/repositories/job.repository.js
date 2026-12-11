@@ -84,8 +84,11 @@ async function claimJob(client, jobId, workerId) {
     WHERE id = $1
       AND (
         status IN ('pending', 'queued', 'retrying')
-        -- Recover jobs whose worker crashed or was killed mid-run (lock expired)
+        -- Recover jobs whose worker crashed or was killed mid-run (lock expired). Audit WRK-03:
+        -- only while attempts remain; an exhausted job is failed by stale-job recovery instead
+        -- of getting one extra attempt here.
         OR (status = 'processing'
+            AND attempts < max_attempts
             AND COALESCE(locked_at, updated_at) < now() - make_interval(mins => $3::int))
       )
     RETURNING *;
@@ -144,19 +147,20 @@ async function lockForProcessing(client, jobId, workerId) {
   return rows[0] || null;
 }
 
-async function updateJobStatus(client, jobId, { status = null, stage = null, errorLog = null, finishedAt = null }) {
+async function updateJobStatus(client, jobId, { status = null, stage = null, errorLog = null, finishedAt = null, nextAttemptAt = null }) {
   const query = `
     UPDATE document_processing_jobs
     SET status = COALESCE($2::text, status),
         stage = COALESCE($3, stage),
         error_log = COALESCE($4, error_log),
         finished_at = COALESCE($5, finished_at),
+        next_attempt_at = COALESCE($6::timestamptz, next_attempt_at),
         locked_at = CASE WHEN $2::text IS NULL THEN locked_at ELSE NULL END,
         updated_at = now()
     WHERE id = $1
     RETURNING *;
   `;
-  const { rows } = await client.query(query, [jobId, status, stage, errorLog, finishedAt]);
+  const { rows } = await client.query(query, [jobId, status, stage, errorLog, finishedAt, nextAttemptAt]);
   return rows[0] || null;
 }
 

@@ -6,7 +6,7 @@ const STEPS = [
   ['Create your organization.', 'Set up a workspace for your team and invite people with the role they need.'],
   ['Upload your documents.', 'Add PDF and DOCX files — policies, handbooks, contracts, reports.'],
   ['Process and index content.', 'DocuMind extracts the text, splits it into passages and indexes them for search, in the background.'],
-  ['Ask questions and explore cited answers.', 'Ask in plain language, then open the sources behind every answer.'],
+  ['Ask questions and explore cited answers.', 'Ask in plain language. Each answer lists the passages it used, and each source opens its document.'],
 ];
 
 export function StepsSection() {

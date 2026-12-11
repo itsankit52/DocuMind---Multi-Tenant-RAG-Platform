@@ -35,13 +35,15 @@ class ConversationService {
       return convRepo.createConversation(client, { organizationId, userId, title });
     });
 
-    // Fire-and-forget audit log — never let logging failure break the request
+    // Fire-and-forget audit log — never let logging failure break the request.
+    // No title: conversations are private to their creator and the UI derives the title from
+    // the first question, while the audit log is readable by every org admin.
     auditRepo.log({
       organizationId,
       actorId: userId,
       action: 'CONVERSATION_CREATED',
       resourceId: conversation.id,
-      metadata: { title: conversation.title },
+      metadata: {},
     }).catch(err => console.warn('[Audit] CONVERSATION_CREATED log failed:', err.message));
 
     return conversation;
@@ -102,11 +104,11 @@ class ConversationService {
       const conversation = await convRepo.findConversationById(client, conversationId, userId);
       if (!conversation) return null;
 
-      const messages = await messageRepo.getConversationMessages(client, conversationId);
+      const messages = await messageRepo.getConversationMessages(client, conversationId, { userId });
 
       // Attach each assistant message's persisted citations (same public fields as the
       // SSE `citation` event) so history keeps its sources after a reload.
-      const citationRows = await citationRepo.getCitationsByConversationId(client, conversationId);
+      const citationRows = await citationRepo.getCitationsByConversationId(client, conversationId, userId);
       const byMessage = new Map();
       for (const c of citationRows) {
         if (!byMessage.has(c.message_id)) byMessage.set(c.message_id, []);
@@ -148,7 +150,7 @@ class ConversationService {
         throw new AppError('Conversation not found.', 404);
       }
 
-      return messageRepo.getConversationMessages(client, conversationId, { limit });
+      return messageRepo.getConversationMessages(client, conversationId, { limit, userId });
     });
   }
 
@@ -235,7 +237,7 @@ class ConversationService {
         throw new AppError('Conversation not found.', 404);
       }
 
-      return messageRepo.getConversationMessages(client, conversationId);
+      return messageRepo.getConversationMessages(client, conversationId, { userId });
     });
   }
 }

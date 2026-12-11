@@ -8,7 +8,13 @@
  * - Tracked: each applied file is recorded in schema_migrations with its SHA-256; applied files
  *   are skipped. An applied file whose content changed aborts the run (add a new migration instead).
  * - Transactional: each file runs in its own transaction, so a failure leaves no partial file applied.
- * - Serialized: a PostgreSQL advisory lock prevents two runners (e.g. two deploys) racing.
+ * - Serialized: a PostgreSQL advisory lock prevents two runners (e.g. two deploys) racing. Each
+ *   file's transaction also takes a transaction-level lock and re-checks the ledger, which holds
+ *   even through a pooled (PgBouncer) endpoint where a session lock does not (audit DB-11).
+ * - In order: a pending file that sorts before an already applied one aborts the run (a file
+ *   inserted into history would otherwise be applied out of order).
+ * - Verified: afterwards every table with organization_id, and every table documind_app can
+ *   reach, must have row-level security with policies (forced unless listed as by design).
  * - Never drops or recreates the database.
  *
  * Connects with MIGRATION_DATABASE_URL (schema owner) when set, otherwise DATABASE_URL.
@@ -27,6 +33,11 @@ const MIGRATION_LOCK_KEY = 742014; // arbitrary constant shared by all runners
 // owner is not a superuser. The edits keep superuser behaviour identical, so databases that
 // applied the earlier text remain valid. Never add an entry for a change in behaviour.
 const EQUIVALENT_CHECKSUMS = {
+  // Audit DB-02: NOLOGIN documind_app when the owner is not a superuser (Neon)
+  '002_setup_app_role.sql': [
+    '11deb438c0de0a5c8bb1a07488cae002b1ce175e89d1b25b05441d753cc675bf',
+    '2c146ef1e9611be7185bdbe4a9f85110569e8ea701c8630a144af433ed8e8283',
+  ],
   '007_runtime_service_role.sql': [
     '990bcc198eb3c2fe7311d02490c73c502b00b176ced33dd989e5f4352e03bfb3',
     'b1bd1e5cdd528827c05e4341dd661143e1729229cd704c665aeaa3bcd3ce28fe',
@@ -39,7 +50,59 @@ const EQUIVALENT_CHECKSUMS = {
     'ab6ad0a180a5087f2cf5f097d7c4abe5a9e8ddd09248e7933b1f2b595bace9c3',
     '709490ac076ef61d8d950bd795ea341dbaa1bbabf3f207f6ab1b5fdbad8263a9',
   ],
+  // Audit DB-04: the backfill now also works for an owner without BYPASSRLS (LF and CRLF forms
+  // of the version applied before the fix)
+  '020_document_cleanup.sql': [
+    'e1985a98b468cd6b3422eb9dadb934923f67401a80c3b8dddc0a6b4c943d8e97',
+    '3ffc7219932bb5a40049bd23b7e4013b3ef6629874ab7fae35d0da78bc7f1e63',
+  ],
 };
+
+/** Tables documind_app may use without row-level security (no tenant data in them). */
+const APP_TABLES_WITHOUT_RLS = new Set(['organizations']);
+// Migration 022 (audit MT-01): these two tables use RLS without FORCE on purpose. Every runtime
+// role is policy-bound (documind_app per tenant, the login roles by named policies); only the
+// table owner (migrations, backups) is exempt. They must still have RLS + policies.
+const UNFORCED_BY_DESIGN = new Set(['memberships', 'outbox_events']);
+
+/**
+ * Audit DB-11: pending files that sort before the newest applied one. Such a file was inserted
+ * into history (or a branch merged late) and would be applied out of order.
+ */
+function outOfOrder(files, appliedNames) {
+  const newest = [...appliedNames].filter(f => files.includes(f)).sort().pop();
+  if (!newest) return [];
+  return files.filter(f => !appliedNames.has(f) && f < newest);
+}
+
+/**
+ * Audit DB-11: row-level security problems, as table names with a reason. Checks every table that
+ * holds tenant data (has organization_id) or that documind_app can reach, not only tables that
+ * already have RLS.
+ */
+async function rlsProblems(client) {
+  const { rows } = await client.query(`
+    SELECT c.relname AS table, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
+           (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname)::int AS policies,
+           EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attname = 'organization_id' AND NOT a.attisdropped) AS tenant_data,
+           (EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'documind_app')
+             AND has_table_privilege('documind_app', c.oid, 'SELECT, INSERT, UPDATE, DELETE')) AS app_access
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+     ORDER BY c.relname`);
+  const problems = [];
+  for (const r of rows) {
+    const mustHaveRls = r.rls || r.tenant_data || (r.app_access && !APP_TABLES_WITHOUT_RLS.has(r.table));
+    if (!mustHaveRls) continue;
+    if (!r.rls) problems.push(`${r.table} (no row-level security)`);
+    else if (r.policies === 0) problems.push(`${r.table} (no policies)`);
+    else if (!r.forced && !UNFORCED_BY_DESIGN.has(r.table)) problems.push(`${r.table} (not forced)`);
+  }
+  for (const t of UNFORCED_BY_DESIGN) {
+    if (!rows.some(r => r.table === t && r.rls)) problems.push(`${t} (no row-level security)`);
+  }
+  return { problems, tables: rows.filter(r => r.rls).map(r => ({ table: r.table, forced: r.forced, policies: r.policies })) };
+}
 
 function log(message, extra = {}) {
   console.log(JSON.stringify({ time: new Date().toISOString(), service: 'documind-migrate', message, ...extra }));
@@ -79,6 +142,13 @@ async function runMigrations() {
     const files = fs.readdirSync(migrationsDir).filter(f => f.endsWith('.sql')).sort();
     let appliedCount = 0;
 
+    const late = outOfOrder(files, new Set(applied.keys()));
+    if (late.length > 0) {
+      throw new Error(`Pending migrations sort before an applied one: ${late.join(', ')}. Rename them after the newest applied file.`);
+    }
+    const unknown = [...applied.keys()].filter(f => !files.includes(f));
+    if (unknown.length > 0) log('Applied migrations not present in this build (newer code ran before?)', { files: unknown });
+
     for (const file of files) {
       const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
       const sha = (text) => crypto.createHash('sha256').update(text).digest('hex');
@@ -99,6 +169,15 @@ async function runMigrations() {
       log('Applying migration', { file });
       await client.query('BEGIN');
       try {
+        // Transaction-level lock + re-check: safe even when the session lock above did not hold
+        // (pooled endpoint) and another runner applied this file in the meantime.
+        await client.query('SELECT pg_advisory_xact_lock($1)', [MIGRATION_LOCK_KEY]);
+        const { rows: done } = await client.query('SELECT 1 FROM schema_migrations WHERE filename = $1', [file]);
+        if (done.length > 0) {
+          await client.query('COMMIT');
+          log('Migration already applied by another runner', { file });
+          continue;
+        }
         await client.query(sql);
         await client.query('INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)', [file, checksum]);
         await client.query('COMMIT');
@@ -115,6 +194,8 @@ async function runMigrations() {
     await client.query(`DO $$ BEGIN
       IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'documind_app') THEN REVOKE ALL ON schema_migrations FROM documind_app; END IF;
       IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'documind_runtime') THEN REVOKE ALL ON schema_migrations FROM documind_runtime; END IF;
+      -- Audit INF-02: the API refuses to start while a bundled migration is missing (filenames only).
+      IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'documind_api') THEN GRANT SELECT (filename) ON schema_migrations TO documind_api; END IF;
     END $$`);
 
     if (process.env.DB_RUNTIME_PASSWORD) {
@@ -137,17 +218,11 @@ async function runMigrations() {
 
     log('Migrations complete', { applied: appliedCount, total: files.length });
 
-    // Verify RLS is still enabled + forced on every tenant table.
-    const { rows: rls } = await client.query(`
-      SELECT c.relname AS table, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced,
-             (SELECT count(*) FROM pg_policies p WHERE p.schemaname = 'public' AND p.tablename = c.relname)::int AS policies
-      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity
-      ORDER BY c.relname`);
-    log('RLS verification', { tables: rls });
-    const weak = rls.filter(r => !r.forced || r.policies === 0);
-    if (weak.length > 0) {
-      throw new Error(`RLS verification failed for: ${weak.map(r => r.table).join(', ')}`);
+    // Verify row-level security on every tenant table and every table documind_app can reach.
+    const { problems, tables } = await rlsProblems(client);
+    log('RLS verification', { tables });
+    if (problems.length > 0) {
+      throw new Error(`RLS verification failed for: ${problems.join(', ')}`);
     }
   } catch (err) {
     console.error(JSON.stringify({ time: new Date().toISOString(), service: 'documind-migrate', level: 'error', message: 'Migration failed', error: err.message }));
@@ -166,3 +241,5 @@ if (require.main === module) {
 
 module.exports = runMigrations;
 module.exports.EQUIVALENT_CHECKSUMS = EQUIVALENT_CHECKSUMS;
+module.exports.outOfOrder = outOfOrder;
+module.exports.rlsProblems = rlsProblems;

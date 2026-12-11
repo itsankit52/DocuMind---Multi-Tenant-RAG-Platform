@@ -2,7 +2,8 @@
  * /settings — read-only overview of the organization, profile, security, usage and
  * integrations. Only settings that exist in DocuMind are shown; changes happen where they are
  * implemented (members/invitations for admins, /settings/account for sign-in methods).
- * No organization rename or preference endpoints exist, so none are offered.
+ * The API can rename an organization (PATCH /organizations/:id, admins), but this page does
+ * not offer it yet; there are no preference endpoints.
  */
 
 import { Link } from 'react-router-dom';

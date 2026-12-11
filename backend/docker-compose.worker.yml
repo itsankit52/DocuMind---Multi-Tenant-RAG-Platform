@@ -1,0 +1,30 @@
+# The always-on document worker, as it runs in production on your own machine (audit WRK-01).
+# It matches the container that was started by hand (image target "worker", tini, restart
+# unless-stopped, the NODE_OPTIONS flag below), so the run configuration now lives in git.
+#
+#   cp .env.worker.example .env.worker     # once; fill in real values (git-ignored)
+#   GIT_COMMIT=$(git rev-parse HEAD) docker compose -f docker-compose.worker.yml up -d --build
+#   docker compose -f docker-compose.worker.yml logs -f worker
+#
+# Switching from the hand-started container: stop and remove it first (same container name):
+#   docker stop documind-render-worker && docker rm documind-render-worker
+#
+# Only outbound connections (Neon, CloudAMQP, B2, Qdrant Cloud, Cloudflare); no published ports.
+services:
+  worker:
+    build:
+      context: .
+      target: worker
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
+    image: documind-worker:${GIT_COMMIT:-local}
+    container_name: documind-render-worker
+    restart: unless-stopped
+    stop_grace_period: 30s
+    env_file:
+      - .env.worker
+    environment:
+      NODE_ENV: production
+      # Set on the production worker. Node's default per-address connection attempt (IPv6/IPv4
+      # "happy eyeballs") is 250 ms; this allows 2 s per address.
+      NODE_OPTIONS: --network-family-autoselection-attempt-timeout=2000

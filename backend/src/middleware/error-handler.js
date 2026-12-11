@@ -84,7 +84,7 @@ function createErrorHandler({ developmentDiagnostics = false } = {}) {
     // Phase 3.2: a raw lock/statement/pool-wait timeout becomes a retryable 409/503 instead of
     // the generic 500 (these used to be indefinite waits). Everything else is unchanged.
     // eslint-disable-next-line no-param-reassign
-    if (!err.isOperational) err = AppError.fromDatabaseLimit(err) || err;
+    if (!err.isOperational) err = AppError.fromDatabaseLimit(err) || fromRequestError(err) || err;
 
     err.statusCode = err.statusCode || 500;
     err.status = err.status || 'error';
@@ -120,6 +120,23 @@ function createErrorHandler({ developmentDiagnostics = false } = {}) {
       ...(err.isOperational && err.errorCode ? { code: err.errorCode } : {}),
     });
   };
+}
+
+/**
+ * Audit BE-04/BE-05: client mistakes that reach the handler as raw errors get a clear 4xx instead
+ * of 'Something went wrong!': unreadable request bodies (body-parser sets type and a 4xx status)
+ * and PostgreSQL input errors (malformed id, value longer than its column).
+ */
+function fromRequestError(err) {
+  if (!err || typeof err !== 'object') return null;
+  if (err.type === 'entity.parse.failed') return new AppError('The request is not valid JSON.', 400);
+  if (err.type === 'entity.too.large') return new AppError('The request is too large.', 413);
+  const status = Number(err.status || err.statusCode);
+  if (typeof err.type === 'string' && err.expose === true && status >= 400 && status < 500) {
+    return new AppError('The request content could not be read.', status);
+  }
+  if (err.code === '22P02' || err.code === '22001') return AppError.from(err);
+  return null;
 }
 
 // redactForClient is also used for rate-limiter log messages (configured secrets, URL

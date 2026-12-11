@@ -220,14 +220,48 @@ describe('explicit account linking', () => {
     expect((await agent.post('/api/auth/login').send({ email, password: 'Password123!' })).status).toBe(200);
     return agent;
   };
+  // Audit BE-02: POST /link only returns the API's /link/start URL with a one-time ticket; the
+  // browser navigates there (top level), which sets the binding cookie and redirects to Google.
+  const startPath = (res) => {
+    const url = new URL(res.body.data.url);
+    expect(`${url.origin}${url.pathname}`).toBe('http://localhost:3000/api/auth/google/link/start');
+    return url.pathname + url.search;
+  };
   const link = async (agent, payload, password = 'Password123!') => {
     const res = await agent.post('/api/auth/google/link').send({ password });
     if (res.status !== 200) return { linkRes: res };
+    expect(res.headers['set-cookie'] || []).toEqual([]); // no cookie on the cross-site XHR response
+    const started = await agent.get(startPath(res));
+    expect(started.status).toBe(302);
+    expect(started.headers.location).toMatch(/^https:\/\/accounts\.google\.com\//);
+    expect((started.headers['set-cookie'] || []).join(';')).toMatch(/documind_oauth_binding=/);
     const call = fake.authCalls[fake.authCalls.length - 1];
-    expect(res.body.data.url).toMatch(/^https:\/\/accounts\.google\.com\//);
     fake.identities.set('lc', { nonce: call.nonce, ...payload });
     return { linkRes: res, res: await agent.get(`/api/auth/google/callback?state=${call.state}&code=lc`) };
   };
+
+  test('BE-02: the link ticket is single-use and only works with the same signed-in user', async () => {
+    const o = await sh.createOrgWithUsers('lk4', ['admin', 'member']);
+    const agent = await login('lk4_admin@documind.test');
+    const issue = async () => startPath(await agent.post('/api/auth/google/link').send({ password: 'Password123!' }));
+
+    // No session on the navigation (e.g. a leaked ticket used elsewhere) → refused, ticket used up
+    let path = await issue();
+    expect(h.outcome(await supertest(app).get(path))).toEqual({ error: 'invalid_state' });
+    expect(h.outcome(await agent.get(path))).toEqual({ error: 'expired_state' });
+
+    // Another user's session → refused
+    path = await issue();
+    const other = await login('lk4_member@documind.test');
+    expect(h.outcome(await other.get(path))).toEqual({ error: 'invalid_state' });
+
+    // Unknown or malformed ticket → refused
+    expect(h.outcome(await agent.get('/api/auth/google/link/start?ticket=nope'))).toEqual({ error: 'expired_state' });
+    expect(h.outcome(await agent.get('/api/auth/google/link/start'))).toEqual({ error: 'expired_state' });
+
+    expect(fake.authCalls).toHaveLength(0); // Google was never contacted
+    expect(await h.linksFor(o.users.admin.id)).toEqual([]);
+  });
 
   test('requires a session and the current password', async () => {
     await sh.createOrgWithUsers('lk1', ['admin']);

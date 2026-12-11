@@ -6,7 +6,9 @@
  *   from memberships returned by the backend (see AuthContext). The backend re-validates
  *   membership on every request; this header is a selector, not an authority.
  * - On 401 the client performs ONE shared cookie refresh and retries the request once.
- *   If refresh fails, the registered session-expired handler runs (AuthContext logs out).
+ *   If the server refuses the refresh (400/401), the registered session-expired handler runs
+ *   (AuthContext logs out); if the refresh merely failed (503, 429, network), the request
+ *   fails with that retryable error and the session is kept (audit FE-03).
  * - Errors are normalized to ApiError with a user-safe message (no stacks/internals).
  */
 
@@ -92,6 +94,7 @@ export function sessionNotKeptError() {
 
 // Stable machine-readable codes the backend may add (e.g. ALREADY_ORGANIZATION_MEMBER).
 const ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+export const INCORRECT_PASSWORD = 'INCORRECT_PASSWORD';
 
 /** Convert any failure into an ApiError with a message that is safe to display. */
 export function toApiError(status, serverMessage, serverCode) {
@@ -101,6 +104,7 @@ export function toApiError(status, serverMessage, serverCode) {
     message = serverMessage.trim().slice(0, 300);
   }
   const code = typeof serverCode === 'string' && ERROR_CODE_RE.test(serverCode) ? serverCode : null;
+  if (s === 401 && code === INCORRECT_PASSWORD) message = 'Incorrect password.';
   return new ApiError(s, message, code);
 }
 
@@ -120,9 +124,14 @@ export function normalizeError(err) {
   return toApiError(0);
 }
 
+// Audit FE-02: no request may hang forever. 60 s covers a free-plan cold start (~20-50 s);
+// uploads opt out per request (timeout: 0) because large files on slow links take longer.
+export const REQUEST_TIMEOUT_MS = 60000;
+
 export const http = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
+  timeout: REQUEST_TIMEOUT_MS,
   headers: { Accept: 'application/json' },
 });
 
@@ -133,13 +142,25 @@ http.interceptors.request.use((config) => {
   return config;
 });
 
-/** Refresh the cookie session once, shared by all concurrent callers. */
+/**
+ * Refresh the cookie session once, shared by all concurrent callers. Resolves to
+ *   { ok: true }                    — refreshed; retry the request
+ *   { ok: false, expired: true }    — the server refused the session (400/401): signed out
+ *   { ok: false, expired: false, error } — the refresh could not be done right now (503 "session
+ *     still valid", 429, network, timeout). Audit FE-03: that is NOT an expired session; the
+ *     caller reports `error` (retryable) and the user stays signed in.
+ */
 export function refreshSession() {
   if (!refreshPromise) {
     refreshPromise = http
       .post('/auth/refresh', null, { skipAuthRefresh: true, skipOrgHeader: true })
-      .then(() => true)
-      .catch(() => false)
+      .then(() => ({ ok: true }))
+      .catch((err) => {
+        const e = normalizeError(err);
+        return e.status === 400 || e.status === 401
+          ? { ok: false, expired: true }
+          : { ok: false, expired: false, error: e };
+      })
       .finally(() => { refreshPromise = null; });
   }
   return refreshPromise;
@@ -149,12 +170,15 @@ http.interceptors.response.use(
   (res) => res,
   async (err) => {
     const { config, response } = err;
-    if (response?.status === 401 && config && !config.skipAuthRefresh && !config._retried) {
-      const ok = await refreshSession();
-      if (ok) {
+    // Audit FE-08: a wrong re-entered password (code INCORRECT_PASSWORD) is not an expired session.
+    if (response?.status === 401 && config && !config.skipAuthRefresh && !config._retried
+        && response.data?.code !== INCORRECT_PASSWORD) {
+      const refreshed = await refreshSession();
+      if (refreshed.ok) {
         config._retried = true;
         return http(config);
       }
+      if (!refreshed.expired) return Promise.reject(refreshed.error);
       onSessionExpired();
     }
     return Promise.reject(normalizeError(err));

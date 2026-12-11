@@ -37,7 +37,11 @@ async function extractDocxText(buffer) {
       messages: result.messages,
     };
   } catch (err) {
-    throw new Error(`DOCX extraction failed: ${err.message}`);
+    // Audit DOC-09: the archive already passed the size/structure guard above, so a parser
+    // failure here is a property of the file (missing or malformed document part): permanent.
+    const failed = new Error(`Unsupported document: The DOCX file could not be read (${err.message}).`);
+    failed.permanent = true;
+    throw failed;
   }
 }
 

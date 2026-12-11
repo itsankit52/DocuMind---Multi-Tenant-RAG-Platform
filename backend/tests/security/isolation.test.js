@@ -99,12 +99,12 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
     docBId = resDocB.rows[0].id;
 
     // 6. Generate Tokens
-    aliceToken = jwt.sign({ userId: aliceId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    bobToken = jwt.sign({ userId: bobId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    charlieToken = jwt.sign({ userId: charlieId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    davidToken = jwt.sign({ userId: davidId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    eveToken = jwt.sign({ userId: eveId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    viewerToken = jwt.sign({ userId: viewerId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    aliceToken = jwt.sign({ typ: 'access', userId: aliceId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    bobToken = jwt.sign({ typ: 'access', userId: bobId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    charlieToken = jwt.sign({ typ: 'access', userId: charlieId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    davidToken = jwt.sign({ typ: 'access', userId: davidId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    eveToken = jwt.sign({ typ: 'access', userId: eveId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    viewerToken = jwt.sign({ typ: 'access', userId: viewerId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
 
     // 7. Reset rate-limit counters for a clean test state. Only the application's
     // `ratelimit:*` namespace is deleted (SCAN, not KEYS/FLUSHALL): the test Redis is shared
@@ -178,7 +178,7 @@ describe('Step 4 — Complete Security, RLS & Multi-Tenant Test Suite', () => {
       expect(JSON.stringify(res.body)).not.toMatch(/password|hash|argon/i);
       const count = async () => (await pool.query("SELECT 1 FROM users WHERE email = 'newuser@test.com'")).rowCount;
       expect(await count()).toBe(0);
-      expect((await supertest(app).post('/api/auth/verify-email').send({ token: latestVerificationToken('newuser@test.com') })).status).toBe(200);
+      expect((await supertest(app).post('/api/auth/verify-email').send({ token: latestVerificationToken('newuser@test.com'), password: 'SecurePassword123!' })).status).toBe(200);
       expect(await count()).toBe(1);
     });
 

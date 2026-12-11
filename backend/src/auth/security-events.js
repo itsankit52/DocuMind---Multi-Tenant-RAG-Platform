@@ -17,6 +17,8 @@ const EVENTS = Object.freeze({
   GOOGLE_SIGN_IN: 'GOOGLE_SIGN_IN',
   GOOGLE_LINKED: 'GOOGLE_LINKED',
   REFRESH_TOKEN_REUSE: 'REFRESH_TOKEN_REUSE', // a consumed refresh token was replayed; sessions revoked
+  PASSWORD_RESET: 'PASSWORD_RESET', // emailed reset link used; every session ended (audit SEC-04)
+  PASSWORD_CHANGED: 'PASSWORD_CHANGED', // changed while signed in; other sessions ended
 });
 const RETENTION_DAYS = 90;
 const MAX_LIST = 50;

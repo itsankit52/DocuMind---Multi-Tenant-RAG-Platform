@@ -1,23 +1,22 @@
 /**
  * oauth_accounts / users access for Google sign-in (migration 009 schema, unchanged).
  *
- * The API login role (documind_api, migration 012) has no direct privilege on oauth_accounts
- * and only SELECT/INSERT on users. Both tables have no RLS and documind_app holds
- * SELECT/INSERT/UPDATE/DELETE on them (migration 009), so every operation here runs inside a
- * transaction that does SET LOCAL ROLE documind_app — the same pattern organization creation
- * uses for its audit entry. No grant or role changes are needed; the role resets at COMMIT.
+ * Runs as the API login role (documind_api): identity data is not tenant data, and since
+ * migration 022 (audit MT-01) the RLS-bound tenant role documind_app can no longer read
+ * password_hash or touch oauth_accounts at all. documind_api holds exactly what is used here:
+ * users SELECT/INSERT + UPDATE (full_name, avatar_url, updated_at), oauth_accounts
+ * SELECT/INSERT/UPDATE (UPDATE only for the FOR UPDATE row locks).
  */
 
 const { pool } = require('../db');
 
 const PROVIDER_GOOGLE = 'google';
 
-/** Run fn(client) in a READ COMMITTED transaction as documind_app. */
+/** Run fn(client) in a READ COMMITTED transaction as the API login role. */
 async function withAppRole(fn) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
-    await client.query('SET LOCAL ROLE documind_app');
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
@@ -48,7 +47,7 @@ const repo = {
   },
 
   async findUserByEmail(db, email) {
-    const { rows } = await db.query(`SELECT ${USER_COLUMNS} FROM users WHERE lower(email) = lower($1)`, [email]);
+    const { rows } = await db.query(`SELECT ${USER_COLUMNS} FROM users WHERE lower(btrim(email)) = lower(btrim($1))`, [email]);
     return rows[0];
   },
 

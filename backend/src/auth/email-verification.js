@@ -6,11 +6,14 @@
  * organization by email.
  *
  * The response never reveals whether the address already has an account (finding L1): both cases
- * hash the password and send one email. A new address gets a verification link; an existing one
- * gets a notice that someone tried to sign up with it.
+ * send one email. A new address gets a verification link; an existing one gets a notice that
+ * someone tried to sign up with it.
  *
- * Each pending row carries the password hash of its own attempt. The link that is used decides
- * the password, and using it consumes every other pending attempt for that address.
+ * The password is chosen when the link is used, not at sign-up (audit SEC-02): a sign-up request
+ * proves nothing about the mailbox, so a password submitted with it could be an attacker's
+ * (pre-registration takeover). Every link therefore only lets the mailbox holder choose the
+ * password, and links requested by someone else are harmless to the owner. Using a link consumes
+ * every other pending link for that address.
  */
 
 const crypto = require('crypto');
@@ -21,8 +24,14 @@ const AppError = require('../utils/AppError');
 const userRepo = require('../repositories/user.repository');
 const mailer = require('../email/mailer');
 const logger = require('../observability/logger');
+const { getRedisClient, withTimeout } = require('../middleware/rate-limiter');
 
 const MAX_PENDING_PER_EMAIL = 5; // per TTL window: bounds mail sent to one mailbox
+// Audit SEC-09: "someone tried to sign up" notices per existing address per day. Without a cap,
+// repeated sign-ups with a known address could use up the email provider's quota.
+const MAX_NOTICES_PER_EMAIL = 3;
+const NOTICE_WINDOW_SECONDS = 24 * 60 * 60;
+const REDIS_TIMEOUT_MS = 1000;
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
 const UNIQUE_VIOLATION = '23505';
 
@@ -72,12 +81,36 @@ async function deliver(message) {
   }
 }
 
+/**
+ * Count one notice for this address; false once the daily cap is reached. If Redis is
+ * unreachable the notice is sent (the per-IP sign-up limiter still applies).
+ */
+async function noticeAllowed(email) {
+  try {
+    const client = getRedisClient();
+    if (!client.isOpen) await withTimeout(client.connect(), REDIS_TIMEOUT_MS, 'connect');
+    const key = `signup-notice:${hashOf(email)}`;
+    const [, sent] = await withTimeout(
+      client.multi().set(key, '0', { EX: NOTICE_WINDOW_SECONDS, NX: true }).incr(key).exec(),
+      REDIS_TIMEOUT_MS, 'signup-notice',
+    );
+    return sent <= MAX_NOTICES_PER_EMAIL;
+  } catch (err) {
+    logger.warn('Sign-up notice counter unavailable; sending', { event: 'signup_notice_counter_failed', errorType: err && err.name });
+    return true;
+  }
+}
+
 /** Start a password sign-up. Resolves the same way whether or not the address has an account. */
-async function startRegistration({ email, password, fullName }) {
+async function startRegistration({ email, fullName }) {
   if (env.EMAIL_PROVIDER === 'disabled') throw unavailable();
-  const passwordHash = await argon2.hash(password); // always: equal work for both outcomes
 
   if (await userRepo.findByEmail(email)) {
+    if (!(await noticeAllowed(email))) {
+      // Same response; no further notice to this mailbox today.
+      logger.warn('Sign-up notice limit reached', { event: 'signup_notice_limit' });
+      return;
+    }
     await deliver(existingAccountMessage(email));
     return;
   }
@@ -98,9 +131,9 @@ async function startRegistration({ email, password, fullName }) {
     return;
   }
   await pool.query(
-    `INSERT INTO email_verifications (email, password_hash, full_name, token_hash, expires_at)
-     VALUES ($1, $2, $3, $4, now() + make_interval(hours => $5))`,
-    [email, passwordHash, fullName || null, hashOf(token), env.EMAIL_VERIFICATION_TTL_HOURS],
+    `INSERT INTO email_verifications (email, full_name, token_hash, expires_at)
+     VALUES ($1, $2, $3, now() + make_interval(hours => $4))`,
+    [email, fullName || null, hashOf(token), env.EMAIL_VERIFICATION_TTL_HOURS],
   );
   try {
     await deliver(verificationMessage(email, token));
@@ -116,34 +149,40 @@ async function startRegistration({ email, password, fullName }) {
 const invalidLink = () => new AppError('This verification link is invalid or has expired.', 400);
 
 /**
- * Use a verification link. Creates the account from that attempt → { created: true }, or
- * { created: false } when the address already has an account (another link was used first).
+ * Use a verification link and choose the password. Creates the account → { created: true }, or
+ * { created: false } when the address already has an account (another link or Google sign-up
+ * was used first; that account's password is not changed).
  */
-async function verifyEmail(token) {
+async function verifyEmail(token, password) {
   if (typeof token !== 'string' || !TOKEN_RE.test(token)) throw invalidLink();
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    throw new AppError('Password must be between 8 and 128 characters long.', 400);
+  }
+  // Hashed before the transaction, so no row lock is held during the deliberately slow hash.
+  const passwordHash = await argon2.hash(password);
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const { rows: [pending] } = await client.query(
-      `SELECT id, email, password_hash, full_name FROM email_verifications
+      `SELECT id, email, full_name FROM email_verifications
         WHERE token_hash = $1 AND consumed_at IS NULL AND expires_at >= now()
         FOR UPDATE`,
       [hashOf(token)],
     );
     if (!pending) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {}); // audit BE-10: never mask the original error
       throw invalidLink();
     }
     await client.query(
       'UPDATE email_verifications SET consumed_at = now() WHERE email = $1 AND consumed_at IS NULL',
       [pending.email],
     );
-    const { rows: [exists] } = await client.query('SELECT 1 FROM users WHERE lower(email) = $1', [pending.email]);
+    const { rows: [exists] } = await client.query('SELECT 1 FROM users WHERE lower(btrim(email)) = lower(btrim($1))', [pending.email]);
     let userId = null;
     if (!exists) {
       ({ rows: [{ id: userId }] } = await client.query(
         'INSERT INTO users (email, password_hash, full_name) VALUES ($1, $2, $3) RETURNING id',
-        [pending.email, pending.password_hash, pending.full_name],
+        [pending.email, passwordHash, pending.full_name],
       ));
     }
     await client.query('COMMIT');

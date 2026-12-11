@@ -98,10 +98,10 @@ describe('Step 6 — Document Processing Pipeline & Worker Tests', () => {
     await pool.query('INSERT INTO memberships (organization_id, user_id, role) VALUES ($1, $2, $3)', [orgBId, adminBId, 'admin']);
 
     // 6. Generate Tokens
-    adminAToken = jwt.sign({ userId: adminAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    memberAToken = jwt.sign({ userId: memberAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    viewerAToken = jwt.sign({ userId: viewerAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
-    adminBToken = jwt.sign({ userId: adminBId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    adminAToken = jwt.sign({ typ: 'access', userId: adminAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    memberAToken = jwt.sign({ typ: 'access', userId: memberAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    viewerAToken = jwt.sign({ typ: 'access', userId: viewerAId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
+    adminBToken = jwt.sign({ typ: 'access', userId: adminBId }, env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
   });
 
   afterAll(async () => {
@@ -470,7 +470,7 @@ describe('Step 6 — Document Processing Pipeline & Worker Tests', () => {
 
       await processor.processJob(payload, controls);
 
-      expect(retriedWithDelay).toBe(2000); // Attempt 1 delay = 2000ms
+      expect(retriedWithDelay).toBe(30000); // Attempt 1 delay = 30 s (audit DOC-03)
 
       const jobRow = await pool.query('SELECT * FROM document_processing_jobs WHERE id = $1', [doc.job.id]);
       expect(jobRow.rows[0].status).toBe('retrying');

@@ -177,6 +177,9 @@ describe('A. Create invitation', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ organization_id: orgA.orgId, actor_id: orgA.users.admin.id });
     expect(rows[0].metadata).toMatchObject({ invitationId: invitation.id, email: 'audit@documind.test', role: 'viewer' });
+    // Audit BE-07: the expiry is recorded (it used to be dropped as a Date)
+    expect(new Date(rows[0].metadata.expiresAt).toISOString()).toBe(rows[0].metadata.expiresAt);
+    expect(Math.abs(new Date(rows[0].metadata.expiresAt) - new Date(invitation.expiresAt || invitation.expires_at))).toBeLessThan(1000);
     const serialized = JSON.stringify(rows[0]);
     expect(serialized).not.toContain(token);
     expect(serialized).not.toContain(sha256(token));

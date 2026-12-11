@@ -81,7 +81,7 @@ async function run() {
   maintenance.start();
 }
 
-async function shutdown(signal) {
+async function shutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   if (restartTimer) clearTimeout(restartTimer);
@@ -101,7 +101,7 @@ async function shutdown(signal) {
     await qdrantService.close().catch(() => {});
     observabilityServer.close();
     logger.info('Worker stopped cleanly');
-    process.exit(0);
+    process.exit(exitCode);
   } catch (err) {
     logger.error('Error during worker shutdown', { error: err });
     process.exit(1);
@@ -110,5 +110,16 @@ async function shutdown(signal) {
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+// Audit BE-01: log a bug, then drain the current job and exit non-zero (Docker restarts the
+// container) instead of dying abruptly with no log line.
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection; shutting down', { error: reason });
+  shutdown('unhandledRejection', 1);
+});
+process.on('uncaughtException', (err) => {
+  logger.error('Uncaught exception; shutting down', { error: err });
+  shutdown('uncaughtException', 1);
+});
 
 run();

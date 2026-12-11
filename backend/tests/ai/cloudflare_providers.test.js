@@ -325,7 +325,7 @@ describe('5. Interfaces and environment validation', () => {
   });
 
   it('production requires Cloudflare credentials', () => {
-    const r = loadEnv({ NODE_ENV: 'production', COOKIE_SECRET: 'c'.repeat(40), MINIO_ACCESS_KEY: 'k', MINIO_SECRET_KEY: 's', RABBITMQ_URL: 'amqps://u:p@mq/v' });
+    const r = loadEnv({ NODE_ENV: 'production', MINIO_ACCESS_KEY: 'k', MINIO_SECRET_KEY: 's', RABBITMQ_URL: 'amqps://u:p@mq/v' });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/CLOUDFLARE_ACCOUNT_ID is required in production/);
     expect(r.stderr).toMatch(/CLOUDFLARE_API_TOKEN is required in production/);

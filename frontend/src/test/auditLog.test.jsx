@@ -38,6 +38,27 @@ describe('AuditLogPage', () => {
       ORG_A.organization_id, { action: 'DOCUMENT_UPLOAD', cursor: null }));
   });
 
+  it('a slow response for an older filter never replaces the newer one (audit FE-10)', async () => {
+    mockSignedIn({ role: 'admin' });
+    let releaseOld;
+    const old = new Promise(r => { releaseOld = r; });
+    organizationApi.listAuditLogs
+      .mockResolvedValueOnce({ entries: [entry('e1', 'MEMBER_ROLE_CHANGE')], nextCursor: null, actions: ['MEMBER_ROLE_CHANGE', 'DOCUMENT_UPLOAD'] })
+      .mockReturnValueOnce(old) // filter 1: slow
+      .mockResolvedValueOnce({ entries: [entry('new', 'DOCUMENT_UPLOAD', { metadata: { note: 'newest filter' } })], nextCursor: null }); // filter 2
+    renderApp('/settings/audit');
+    await screen.findByRole('table', { name: 'Audit log' });
+    const user = userEvent.setup();
+    await user.selectOptions(screen.getByLabelText('Action'), 'DOCUMENT_UPLOAD');
+    await user.selectOptions(screen.getByLabelText('Action'), '');
+    expect(await screen.findByText('note: newest filter')).toBeInTheDocument();
+
+    releaseOld({ entries: [entry('stale', 'DOCUMENT_UPLOAD', { metadata: { note: 'stale filter' } })], nextCursor: null });
+    await new Promise(r => setTimeout(r, 20));
+    expect(screen.getByText('note: newest filter')).toBeInTheDocument();
+    expect(screen.queryByText('note: stale filter')).not.toBeInTheDocument();
+  });
+
   it('is not available to members (no request is made)', async () => {
     mockSignedIn({ role: 'member' });
     renderApp('/settings/audit');
