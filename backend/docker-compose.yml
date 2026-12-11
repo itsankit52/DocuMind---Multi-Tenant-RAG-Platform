@@ -52,7 +52,7 @@ services:
       retries: 5
 
   rabbitmq:
-    image: rabbitmq:3.13.7-management-alpine@sha256:606d8c0d6b3c18d1da9afc53bc7cdb2a8d5486df91b5a9830e9e07626c9ae281
+    image: rabbitmq:4.4.0-management-alpine@sha256:5a0b568efe25b2f0f3bf22a63151aa78a74daea6bf821432010f776bc3050978
     container_name: documind-rabbitmq
     ports:
       - "127.0.0.1:5672:5672"
