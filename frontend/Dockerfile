@@ -21,7 +21,7 @@ ARG VITE_PUBLIC_APP_URL=
 ENV VITE_PUBLIC_APP_URL=${VITE_PUBLIC_APP_URL}
 RUN npm run build
 
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.29-alpine AS runtime
 # Run as the unprivileged nginx user on port 8080.
 RUN rm -f /etc/nginx/conf.d/default.conf \
  && mkdir -p /var/cache/nginx /tmp/nginx \
