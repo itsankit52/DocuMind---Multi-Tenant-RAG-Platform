@@ -81,7 +81,7 @@ services:
   # Bound to 127.0.0.1 only: not reachable from other machines. The API and worker
   # run on the host, so Prometheus scrapes them through host.docker.internal.
   prometheus:
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.16.0
     container_name: documind-prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
