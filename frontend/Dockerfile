@@ -4,7 +4,7 @@
 # never proxies API traffic and knows nothing about internal services.
 
 # Build stage only (the output is static files served by Nginx). Same pinned Node as the backend.
-FROM node:24.23.0-alpine3.25 AS build
+FROM node:26.14.0-alpine3.25 AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
