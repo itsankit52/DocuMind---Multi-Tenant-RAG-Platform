@@ -345,7 +345,7 @@ services:
     logging: *logging
 
   grafana:
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.3.2
     restart: unless-stopped
     depends_on:
       prometheus: { condition: service_healthy }
