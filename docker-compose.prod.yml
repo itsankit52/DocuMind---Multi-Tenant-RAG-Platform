@@ -179,7 +179,7 @@ services:
     logging: *logging
 
   qdrant:
-    image: qdrant/qdrant:v1.19.1
+    image: qdrant/qdrant:v1.20.3
     restart: unless-stopped
     environment:
       QDRANT__SERVICE__API_KEY: "${QDRANT_API_KEY:?QDRANT_API_KEY is required}"
