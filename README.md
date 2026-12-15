@@ -19,22 +19,6 @@ DocuMind lets organizations upload PDF and DOCX files and ask questions about th
 
 ## How DocuMind Works
 
-```mermaid
-flowchart LR
-    UI[Web app] -->|questions + live answers| API[DocuMind API]
-    API --> PG[(PostgreSQL<br/>Row-Level Security)]
-    API --> R[(Redis<br/>rate limits, caches)]
-    API --> S3[(Object storage)]
-    API -->|processing events| MQ[[RabbitMQ]]
-    MQ --> W[Ingestion worker]
-    W --> S3
-    W --> PG
-    W -->|embeddings| AI[Cloudflare Workers AI]
-    W --> Q[(Qdrant<br/>vector DB)]
-    API -->|question embedding + answer| AI
-    API -->|organization-filtered search| Q
-```
-
 ### 1. Uploading a document
 
 1. A user uploads a PDF or DOCX file.
