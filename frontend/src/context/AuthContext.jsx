@@ -10,6 +10,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { authApi, organizationApi } from '../api/endpoints';
 import { sessionNotKeptError, setActiveOrganizationId, setSessionExpiredHandler } from '../api/client';
+import { clearListCache } from '../utils/listCache';
 
 const AuthContext = createContext(null);
 const ORG_PREF_KEY = 'documind.activeOrganization'; // non-secret UI preference only
@@ -37,6 +38,7 @@ export function AuthProvider({ children }) {
   // Whether a signed-in user was loaded. "Session expired" is only meaningful for a user who
   // had a session: an anonymous first visit also 401s on /auth/me (and on the refresh attempt).
   const hadUser = useRef(false);
+  const lastUserId = useRef(null); // whose rows the list cache may hold
   // Audit FE-15: tabs of this app share one cookie session; tell the others when it starts or
   // ends. Only an event name is sent, never user data.
   const sessionChannel = useRef(null);
@@ -50,6 +52,7 @@ export function AuthProvider({ children }) {
 
   const clearSession = useCallback(() => {
     hadUser.current = false;
+    clearListCache();
     setUser(null);
     setOrganizations([]);
     setActiveOrganizationId(null);
@@ -77,6 +80,9 @@ export function AuthProvider({ children }) {
       const orgs = result?.organizations || [];
       if (!hadUser.current && result?.user) announce('signed-in');
       hadUser.current = !!result?.user;
+      const userId = result?.user?.id || null;
+      if (userId !== lastUserId.current) clearListCache();
+      lastUserId.current = userId;
       setUser(result?.user || null);
       setOrganizations(orgs);
       setGoogleSignInEnabled(result?.googleSignInEnabled === true);

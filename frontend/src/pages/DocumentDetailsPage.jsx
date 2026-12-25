@@ -13,6 +13,7 @@ import { Alert, EmptyState, PageHeader, SkeletonRows, StatusBadge } from '../com
 import { Icon } from '../components/Icon';
 import { RenameForm, useUploaderNames } from '../components/DocumentParts';
 import { fileTypeLabel, formatBytes, formatDateTime, isDocumentPending } from '../utils/format';
+import { dropLists } from '../utils/listCache';
 
 // Worker stages (backend workers/processor.js)
 const STAGE_LABELS = { text_extraction: 'Extracting text', chunking: 'Splitting into sections', embedding: 'Creating embeddings', indexing: 'Indexing for search', completed: 'Completed' };
@@ -122,7 +123,7 @@ export function DocumentDetailsPage() {
   const job = processing?.job;
   const onDelete = () => {
     if (!window.confirm(`Delete "${doc.original_name || doc.filename}"? This cannot be undone.`)) return;
-    run('delete', async () => { await documentApi.remove(doc.id); navigate('/documents', { replace: true }); });
+    run('delete', async () => { await documentApi.remove(doc.id); dropLists('documents'); navigate('/documents', { replace: true }); });
   };
 
   return (
@@ -131,7 +132,7 @@ export function DocumentDetailsPage() {
       {editing ? (
         <div className="mb-6 max-w-xl">
           <RenameForm doc={doc} onError={setActionError} onDone={() => setEditing(false)}
-            onRename={async (id, filename) => { const r = await documentApi.rename(id, filename); if (r?.document) setDoc(x => ({ ...x, ...r.document })); }} />
+            onRename={async (id, filename) => { const r = await documentApi.rename(id, filename); dropLists('documents'); if (r?.document) setDoc(x => ({ ...x, ...r.document })); }} />
         </div>
       ) : (
         <PageHeader
@@ -149,7 +150,7 @@ export function DocumentDetailsPage() {
               )}
               {writable && doc.status === 'failed' && (
                 <button type="button" className="btn btn-secondary" disabled={!!busy}
-                  onClick={() => run('reprocess', async () => { await documentApi.reprocess(doc.id); await load({ silent: true }); })}>
+                  onClick={() => run('reprocess', async () => { await documentApi.reprocess(doc.id); dropLists('documents'); await load({ silent: true }); })}>
                   <Icon name="refresh" /> Retry processing
                 </button>
               )}

@@ -1,6 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, configure } from '@testing-library/react';
 import { afterEach, beforeAll } from 'vitest';
+import { clearListCache } from '../utils/listCache';
 
 // Routes are lazy-loaded: the first findBy* in a file waits for a cold dynamic import, which can
 // exceed Testing Library's 1s default when many workers start at once. Only the wait ceiling
@@ -16,5 +17,6 @@ beforeAll(() => Promise.all(Object.values(pageModules).map(load => load())), 600
 
 afterEach(() => {
   cleanup();
+  clearListCache();
   try { window.localStorage.clear(); } catch { /* ignore */ }
 });

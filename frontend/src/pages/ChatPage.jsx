@@ -8,8 +8,10 @@ import { MessageContent } from '../components/MessageContent';
 import { CitationList } from '../components/CitationList';
 import { Alert, EmptyState, Spinner } from '../components/Feedback';
 import { formatTime } from '../utils/format';
+import { mergeById } from '../utils/pagination';
 import { documentApi } from '../api/endpoints';
 import { Icon, LogoMark } from '../components/Icon';
+import { listCacheVersion, listKey, readList, writeList } from '../utils/listCache';
 
 const MAX_QUESTION_LENGTH = Number(import.meta.env.VITE_MAX_QUESTION_LENGTH) || 1000;
 
@@ -25,7 +27,7 @@ export function ChatPage() {
   const handledPending = useRef(null);
   const writable = canWrite(role);
 
-  // A question typed before any conversation existed: send it once the new one is loaded
+  // A question typed before any conversation existed: send it once the new one is open
   const pendingQuestion = location.state?.pendingQuestion;
   useEffect(() => {
     if (!pendingQuestion || !conversationId || chat.loading || chat.loadError) return;
@@ -61,6 +63,7 @@ export function ChatPage() {
     if (conversationId) return chat.send(question, { documentIds });
     const conv = await createConversation(question.slice(0, 60));
     if (!conv) return false;
+    chat.openNew(conv);
     navigate(`/chat/${conv.id}`, { state: { pendingQuestion: question, pendingScope: documentIds } });
     return true;
   };
@@ -223,27 +226,44 @@ const Message = memo(function Message({ message, onRetry, canRetry }) {
 const SCOPE_PAGE_SIZE = 100; // the backend's maximum page size
 const SCOPE_MAX_PAGES = 5;
 
+async function fetchReadyDocuments() {
+  const fetchPage = page => documentApi.list({ page, limit: SCOPE_PAGE_SIZE, status: 'ready', sort: 'name' });
+  const first = await fetchPage(1);
+  const batches = [first?.documents || []];
+  const totalPages = first?.pagination?.totalPages;
+  if (Number.isFinite(totalPages)) {
+    // The first page says how many there are: fetch the rest at the same time
+    const rest = Math.max(0, Math.min(totalPages, SCOPE_MAX_PAGES) - 1);
+    const results = await Promise.all(Array.from({ length: rest }, (_, i) => fetchPage(i + 2)));
+    batches.push(...results.map(r => r?.documents || []));
+  } else {
+    for (let page = 2; page <= SCOPE_MAX_PAGES && batches[page - 2].length >= SCOPE_PAGE_SIZE; page += 1) {
+      batches.push((await fetchPage(page))?.documents || []);
+    }
+  }
+  // Offset pages can overlap when documents change between requests
+  return mergeById([], batches.flat().filter(d => d.status === 'ready'));
+}
+
 /**
  * Phase 5.4: ready documents of the organization, for the "Ask about" scope. Fails quietly.
  * Audit FE-15: asks the server for ready documents only, sorted by name, and pages through
  * them (up to 500); it used to show only the ready ones among the newest 50 documents.
+ * The last known list is shown while it refreshes (utils/listCache).
  */
 function useReadyDocuments(organizationId) {
   const [docs, setDocs] = useState([]);
   useEffect(() => {
     let live = true;
-    setDocs([]);
+    const key = listKey('documents', organizationId, { scope: 'ready' });
+    setDocs((organizationId && readList(key)) || []);
     if (!organizationId) return undefined;
-    (async () => {
-      const all = [];
-      for (let page = 1; page <= SCOPE_MAX_PAGES; page += 1) {
-        const r = await documentApi.list({ page, limit: SCOPE_PAGE_SIZE, status: 'ready', sort: 'name' });
-        const batch = r?.documents || [];
-        all.push(...batch.filter(d => d.status === 'ready'));
-        if (batch.length < SCOPE_PAGE_SIZE) break;
-      }
-      if (live) setDocs(all);
-    })().catch(() => {});
+    const version = listCacheVersion();
+    fetchReadyDocuments().then((all) => {
+      if (!live) return;
+      writeList(key, all, version);
+      setDocs(all);
+    }).catch(() => {});
     return () => { live = false; };
   }, [organizationId]);
   return docs;

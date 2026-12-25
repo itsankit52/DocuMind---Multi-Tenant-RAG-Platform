@@ -7,11 +7,14 @@
  * Pages are fetched with the backend's page/limit pagination; "load more" appends the next
  * page and a reload/poll refreshes every page loaded so far. Switching organization resets
  * the list and discards any response still in flight for the previous organization.
+ * Coming back to a page shows the last known first page (unfiltered) while it refreshes
+ * (utils/listCache).
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { documentApi } from '../api/endpoints';
 import { isDocumentPending } from '../utils/format';
+import { dropLists, listCacheVersion, listKey, readList, writeList } from '../utils/listCache';
 import { hasMorePages, mergeById } from '../utils/pagination';
 
 export const POLL_INTERVAL_MS = 3000;
@@ -22,9 +25,12 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
   // Phase 5.1: search/filter/sort run on the server; a change reloads from the first page.
   const filterKey = JSON.stringify(filters || {});
   const query = useMemo(() => JSON.parse(filterKey), [filterKey]);
-  const [documents, setDocuments] = useState([]);
-  const [totalCount, setTotalCount] = useState(0);
-  const [loading, setLoading] = useState(true);
+  // Only the unfiltered list is cached
+  const cacheKey = organizationId && filterKey === '{}' ? listKey('documents', organizationId, { limit }) : null;
+  const [initial] = useState(() => (cacheKey ? readList(cacheKey) : null));
+  const [documents, setDocuments] = useState(initial?.items || []);
+  const [totalCount, setTotalCount] = useState(initial?.totalCount ?? 0);
+  const [loading, setLoading] = useState(!initial);
   const [error, setError] = useState(null);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -47,11 +53,19 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     timer.current = null;
   };
 
-  const load = useCallback(async ({ silent = false } = {}) => {
+  const refreshing = useRef(false); // cached rows are shown and their refresh is in flight
+  // A callback kept from a previous organization's render must not store what it now receives
+  // (requests carry the current organization) under the previous organization's key.
+  const orgRef = useRef(organizationId);
+  orgRef.current = organizationId;
+
+  /** `background`: cached rows are on screen, so no loading state, but a failure is reported. */
+  const load = useCallback(async ({ silent = false, background = false } = {}) => {
     const ctx = contextSeq.current;
     const seq = ++loadSeq.current;
     const current = () => active.current && ctx === contextSeq.current && seq === loadSeq.current;
-    if (!silent) setLoading(true);
+    const version = listCacheVersion();
+    if (!silent && !background) setLoading(true);
     try {
       const pages = pagesLoaded.current;
       const results = await Promise.all(
@@ -62,6 +76,7 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
       const docs = mergeById([], results.flatMap(r => r?.documents || []));
       const last = results[results.length - 1];
       const total = last?.pagination?.totalCount ?? docs.length;
+      if (cacheKey && pages === 1 && orgRef.current === organizationId) writeList(cacheKey, { items: docs, totalCount: total }, version);
       setDocuments(docs);
       setTotalCount(total);
       setHasMore(hasMorePages(last?.pagination, {
@@ -78,9 +93,19 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
       if (!silent || pollErrors.current >= MAX_POLL_ERRORS) setError(err);
       return null;
     } finally {
-      if (current() && !silent) setLoading(false);
+      if (current()) {
+        refreshing.current = false;
+        if (!silent) setLoading(false);
+      }
     }
-  }, [limit, query]);
+  }, [limit, query, cacheKey, organizationId]);
+
+  // After a successful change: forget the cached lists, and restart a refresh that is still in
+  // flight, because its answer may predate the change (e.g. bring a deleted row back).
+  const changed = useCallback(() => {
+    dropLists('documents');
+    if (active.current && refreshing.current) load({ silent: true });
+  }, [load]);
 
   /** Append the next page. Responses for a previous organization or filter are discarded. */
   const loadMore = useCallback(async () => {
@@ -145,27 +170,33 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     // sort change (which also re-runs this effect, through `load`) keeps the current rows until
     // the new first page arrives (audit FE-07): emptying them unmounted the toolbar, losing
     // keyboard focus, and flashed "0 documents".
+    let cached = null;
     if (listOrg.current !== organizationId) {
       listOrg.current = organizationId;
-      setDocuments([]);
-      setTotalCount(0);
-      setHasMore(false);
+      cached = cacheKey ? readList(cacheKey) : null;
+      setDocuments(cached?.items || []);
+      setTotalCount(cached?.totalCount ?? 0);
+      setHasMore(false); // "Load more" returns with the refreshed first page
+      if (cached) setLoading(false);
     }
+    refreshing.current = !!cached;
     setError(null);
-    if (organizationId) load();
+    if (organizationId) load({ background: !!cached });
     return () => {
       active.current = false;
       clearTimer();
     };
-  }, [organizationId, load]);
+  }, [organizationId, cacheKey, load]);
 
   const upload = useCallback(async (file, onProgress, signal) => {
     try {
       const result = await documentApi.upload(file, { onProgress, signal });
+      dropLists('documents');
       await load({ silent: true });
       return result?.document;
     } catch (err) {
       // Audit FE-09: a cancelled upload may already have reached the server; show what it kept
+      dropLists('documents');
       if (signal?.aborted) load({ silent: true }).catch(() => {});
       throw err;
     }
@@ -175,17 +206,20 @@ export function useDocuments(organizationId, { limit = 50, pollIntervalMs = POLL
     const result = await documentApi.rename(id, filename);
     const updated = result?.document;
     if (updated) setDocuments(prev => prev.map(d => (d.id === id ? { ...d, ...updated } : d)));
+    changed();
     return updated;
-  }, []);
+  }, [changed]);
 
   const remove = useCallback(async (id) => {
     await documentApi.remove(id);
     setDocuments(prev => prev.filter(d => d.id !== id));
     setTotalCount(c => Math.max(0, c - 1));
-  }, []);
+    changed();
+  }, [changed]);
 
   const reprocess = useCallback(async (id) => {
     await documentApi.reprocess(id);
+    dropLists('documents');
     await load({ silent: true });
   }, [load]);
 

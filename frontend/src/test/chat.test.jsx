@@ -368,6 +368,42 @@ describe('Chat', () => {
     expect(conversationApi.create).toHaveBeenCalledWith('Who approves leave?');
     expect(streamChatMessage).toHaveBeenCalledTimes(1);
     expect(streamChatMessage.mock.calls[0][0].conversationId).toBe('c7');
+    expect(screen.getAllByText('Who approves leave?', { selector: '.message-text' })).toHaveLength(1);
+    // Phase 2: a conversation created a moment ago has no history to wait for
+    expect(conversationApi.get).not.toHaveBeenCalled();
+    expect(screen.getByRole('heading', { level: 1, name: 'Who approves leave?' })).toBeInTheDocument();
+  });
+
+  it('a new conversation loads its history when it is opened again later', async () => {
+    conversationApi.create.mockResolvedValue({ conversation: conv('c7', 'First question') });
+    streamChatMessage.mockImplementation(async ({ onEvent }) => {
+      onEvent({ event: 'start', data: {} });
+      const done = { event: 'done', data: { messageId: 'a7' } };
+      onEvent(done);
+      return done;
+    });
+    renderApp('/chat');
+    const user = userEvent.setup();
+    await user.type(await readyComposer(), 'First question{Enter}');
+    await waitFor(() => expect(streamChatMessage).toHaveBeenCalledTimes(1));
+    await user.click(await screen.findByRole('link', { name: /Leave policy/ }));
+    await screen.findByText('What is the leave policy?');
+    await user.click(screen.getByRole('link', { name: /First question/ }));
+    await waitFor(() => expect(conversationApi.get).toHaveBeenLastCalledWith('c7', expect.anything()));
+    await readyComposer();
+    expect(streamChatMessage).toHaveBeenCalledTimes(1); // the question is not sent again
+  });
+
+  it('a failed first question in a new conversation can be retried', async () => {
+    conversationApi.create.mockResolvedValue({ conversation: conv('c7', 'Hello?') });
+    streamChatMessage.mockRejectedValue(toApiError(429, 'raw'));
+    renderApp('/chat');
+    const user = userEvent.setup();
+    await user.type(await readyComposer(), 'Hello?{Enter}');
+    await user.click(within(await screen.findByRole('alert')).getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(streamChatMessage).toHaveBeenCalledTimes(2));
+    expect(streamChatMessage.mock.calls[1][0]).toMatchObject({ conversationId: 'c7', content: 'Hello?' });
+    expect(conversationApi.create).toHaveBeenCalledTimes(1);
   });
 
   it('never renders HTML from assistant content (XSS)', async () => {
@@ -418,6 +454,21 @@ describe('Ask about a single document (Phase 5.4)', () => {
     expect(documentApi.list).toHaveBeenCalledWith({ page: 1, limit: 100, status: 'ready', sort: 'name' });
     expect(documentApi.list).toHaveBeenCalledWith({ page: 2, limit: 100, status: 'ready', sort: 'name' });
     expect(documentApi.list).not.toHaveBeenCalledWith(expect.objectContaining({ page: 3 }));
+  });
+
+  it('the picker requests the remaining pages together when the total is known', async () => {
+    const rest = deferred();
+    documentApi.list.mockImplementation(({ page }) => {
+      const result = { documents: [ready(`r${page}`, `doc-${page}.pdf`)], pagination: { totalPages: 9 } };
+      return page === 1 ? Promise.resolve(result) : rest.promise.then(() => result);
+    });
+    renderApp('/chat/c1');
+    // all requested while none of the later pages has answered; capped at five pages
+    await waitFor(() => expect(documentApi.list.mock.calls.map(c => c[0].page)).toEqual([1, 2, 3, 4, 5]));
+    rest.resolve();
+    const picker = await screen.findByRole('combobox', { name: 'Ask about' });
+    expect(within(picker).getAllByRole('option').map(o => o.textContent))
+      .toEqual(['All documents', 'doc-1.pdf', 'doc-2.pdf', 'doc-3.pdf', 'doc-4.pdf', 'doc-5.pdf']);
   });
 
   it('shows no picker with fewer than two ready documents', async () => {

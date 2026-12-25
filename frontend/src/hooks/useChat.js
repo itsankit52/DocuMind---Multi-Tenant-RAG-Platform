@@ -53,6 +53,12 @@ export function useChat(conversationId, { onActivity } = {}) {
   const update = (id, patch) =>
     setMessages(prev => prev.map(m => (m.id === id ? { ...m, ...(typeof patch === 'function' ? patch(m) : patch) } : m)));
 
+  // A conversation this page has just created has no history: its first question is sent without
+  // waiting for a request that can only return an empty list. Kept in memory and used once, so a
+  // reload, the back button or a remount loads the history from the backend as usual.
+  const newConversation = useRef(null);
+  const openNew = useCallback((conv) => { newConversation.current = conv; }, []);
+
   // Load history whenever the conversation changes; abort any in-flight load and detach from
   // any in-flight stream.
   useEffect(() => {
@@ -62,13 +68,20 @@ export function useChat(conversationId, { onActivity } = {}) {
     if (!conversationId) return undefined;
 
     const loadController = new AbortController();
-    conversationApi.get(conversationId, { signal: loadController.signal })
-      .then((result) => {
-        setConversation(result?.conversation || null);
-        setMessages((result?.messages || []).map(fromServer));
-      })
-      .catch((err) => { if (!err.cancelled) setLoadError(err); })
-      .finally(() => { if (!loadController.signal.aborted) setLoadedFor(conversationId); });
+    const created = newConversation.current;
+    newConversation.current = null;
+    if (created?.id === conversationId) {
+      setConversation(created);
+      setLoadedFor(conversationId);
+    } else {
+      conversationApi.get(conversationId, { signal: loadController.signal })
+        .then((result) => {
+          setConversation(result?.conversation || null);
+          setMessages((result?.messages || []).map(fromServer));
+        })
+        .catch((err) => { if (!err.cancelled) setLoadError(err); })
+        .finally(() => { if (!loadController.signal.aborted) setLoadedFor(conversationId); });
+    }
 
     return () => {
       loadController.abort();
@@ -188,5 +201,5 @@ export function useChat(conversationId, { onActivity } = {}) {
     send(userMsg.content, { documentIds: userMsg.documentIds });
   }, [send]);
 
-  return { conversation, messages, loading, loadError, streaming, send, stop, retry };
+  return { conversation, messages, loading, loadError, streaming, send, stop, retry, openNew };
 }
