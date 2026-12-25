@@ -56,6 +56,9 @@ app.use(cors({
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Organization-Id', 'X-Tenant-Id', 'X-Request-Id', 'Idempotency-Key'],
+  // Browsers otherwise forget a preflight after ~5 s, so nearly every cross-origin API call paid a
+  // second round trip. 2 h is the longest Chrome honours; the cache is per URL and per origin.
+  maxAge: 7200,
 }));
 
 // Cross-site request forgery guard. Session cookies are SameSite=None in the split-domain Render

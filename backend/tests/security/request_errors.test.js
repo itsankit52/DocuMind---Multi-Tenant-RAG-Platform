@@ -83,3 +83,24 @@ describe('BE-03: malformed conversation ids', () => {
     expect(res.status).toBeLessThan(500);
   });
 });
+
+describe('CORS preflight', () => {
+  const env = require('../../src/config/env');
+  const allowed = env.CORS_ORIGIN.split(',')[0].trim();
+  const preflight = (origin) => supertest(app).options('/api/documents').set('Origin', origin)
+    .set('Access-Control-Request-Method', 'GET').set('Access-Control-Request-Headers', 'x-organization-id');
+
+  test('an allowed origin may cache the preflight for 2 hours', async () => {
+    const res = await preflight(allowed);
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-max-age']).toBe('7200');
+    expect(res.headers['access-control-allow-origin']).toBe(allowed);
+    expect(res.headers['access-control-allow-credentials']).toBe('true');
+  });
+
+  test('another origin is still not allowed', async () => {
+    const res = await preflight('https://evil.example');
+    expect(res.headers['access-control-allow-origin']).not.toBe('https://evil.example');
+    expect(res.headers['access-control-allow-origin']).not.toBe('*');
+  });
+});
