@@ -1,5 +1,6 @@
 const Minio = require('minio');
 const env = require('../config/env');
+const { downloadToBuffer } = require('./resumable-download');
 
 class MinioService {
   constructor() {
@@ -59,6 +60,23 @@ class MinioService {
    */
   async getObjectStream(storageKey, bucketName = this.defaultBucket) {
     return await this.client.getObject(bucketName, storageKey);
+  }
+
+  /**
+   * Download a whole object into memory, continuing after dropped connections (see
+   * resumable-download.js for the options, limits and integrity checks).
+   * @param {string} storageKey
+   * @param {object} [options]
+   * @param {string} [bucketName]
+   * @returns {Promise<Buffer>}
+   */
+  async downloadObject(storageKey, options = {}, bucketName = this.defaultBucket) {
+    return await downloadToBuffer(
+      async offset => (offset === 0
+        ? this.getObjectStream(storageKey, bucketName)
+        : this.client.getPartialObject(bucketName, storageKey, offset)),
+      options,
+    );
   }
 
   /**

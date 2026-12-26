@@ -56,16 +56,6 @@ class DocumentProcessor {
     this.workerId = workerId;
   }
 
-  /** Helper to convert a readable stream into a Buffer. */
-  async streamToBuffer(stream) {
-    return new Promise((resolve, reject) => {
-      const chunks = [];
-      stream.on('data', (chunk) => chunks.push(chunk));
-      stream.on('end', () => resolve(Buffer.concat(chunks)));
-      stream.on('error', (err) => reject(err));
-    });
-  }
-
   /**
    * Audit DOC-01: the committed chunk ids of a document that is (still, after the failed run
    * rolled back) 'ready' and whose every chunk has its vector in Qdrant (point id = chunk id);
@@ -217,18 +207,22 @@ class DocumentProcessor {
         }
         jobPerf.endStage('prepare');
 
-        // Fetch file buffer from MinIO
+        // Fetch the file; a dropped connection continues where it stopped (resumable-download.js)
         let stageStart = process.hrtime.bigint();
         jobPerf.startStage('download');
-        let fileStream;
+        let buffer;
         try {
-          fileStream = await minioService.getObjectStream(doc.storage_key);
+          buffer = await minioService.downloadObject(doc.storage_key, {
+            sha256: doc.checksum,
+            onResume: (info) => {
+              jobPerf.annotate('downloadResumes', info.resumes);
+              logger.warn('worker.download.resumed', info);
+            },
+          });
         } catch (minioErr) {
           throw new Error(`Failed to retrieve file from MinIO: ${minioErr.message}`);
         }
-
-        const buffer = await this.streamToBuffer(fileStream);
-        if (!buffer || buffer.length === 0) {
+        if (buffer.length === 0) {
           throw new Error('Retrieved file from storage is empty.');
         }
         recordStage('download', stageStart);

@@ -5,6 +5,7 @@
  * Runs against documind_test, local MinIO/Qdrant and the fake Cloudflare provider.
  */
 const crypto = require('crypto');
+const { Readable } = require('stream');
 const { pool } = require('../../src/db');
 const { withTenantTransaction } = require('../../src/db/transaction');
 const minioService = require('../../src/storage/minio.service');
@@ -174,6 +175,28 @@ describe('P1-2 behaviour', () => {
     expect(j.error_log).toBeTruthy();
     expect((await docRow(doc.id)).status).toBe('uploaded');
     expect(await chunkCount(doc.id)).toBe(0);
+  });
+
+  // Phase 3: a connection dropped in the middle of the file used to fail the whole attempt
+  test('[semantics] download dropped mid-file: continued, the job completes on its first attempt', async () => {
+    const { doc, job, payload } = await queuedJob(A);
+    const original = minioService.getObjectStream.bind(minioService);
+    jest.spyOn(minioService, 'getObjectStream').mockImplementationOnce(async (key) => {
+      const source = await original(key);
+      const file = Buffer.concat(await source.toArray());
+      const dropped = Readable.from((function* half() {
+        yield file.subarray(0, Math.floor(file.length / 2));
+        throw Object.assign(new Error('aborted'), { code: 'ECONNRESET' });
+      }()));
+      return Object.assign(dropped, { headers: source.headers });
+    });
+    const ranged = jest.spyOn(minioService.client, 'getPartialObject');
+    await processor.processJob(payload, controls);
+    expect(settleLog).toEqual(['ack']);
+    expect(ranged.mock.calls.filter(c => c[2] > 0)).toHaveLength(1);
+    expect(await jobRow(job.id)).toMatchObject({ status: 'completed', attempts: 1 });
+    expect((await docRow(doc.id)).status).toBe('ready');
+    expect(await chunkCount(doc.id)).toBeGreaterThan(0);
   });
 
   // Audit DOC-09: the same bytes always fail the same way, so a corrupt PDF fails at once
