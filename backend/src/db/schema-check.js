@@ -34,4 +34,21 @@ async function assertSchemaCurrent(db, files) {
   }
 }
 
-module.exports = { bundledMigrations, missingMigrations, assertSchemaCurrent, MIGRATIONS_DIR };
+/**
+ * The same check at startup. The database may still be waking up (Neon sleeps when idle), and
+ * exiting on one failed connection makes the platform start the whole process again, so a failure
+ * to ask is tried `attempts` times. A missing migration is an answer: it is thrown at once.
+ */
+async function assertSchemaCurrentWithRetry(db, { attempts = 3, delayMs = 1000, files } = {}) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await assertSchemaCurrent(db, files);
+    } catch (err) {
+      if (err.code === 'SCHEMA_BEHIND' || attempt >= attempts) throw err;
+      console.warn(`Schema check attempt ${attempt}/${attempts} failed (${err.code || err.message}); retrying`);
+      await new Promise((resolve) => { setTimeout(resolve, delayMs); });
+    }
+  }
+}
+
+module.exports = { bundledMigrations, missingMigrations, assertSchemaCurrent, assertSchemaCurrentWithRetry, MIGRATIONS_DIR };

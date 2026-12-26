@@ -1,6 +1,7 @@
 /**
  * Audit INF-10: the API binds its port even when the storage endpoint accepts connections but
- * never answers (the bucket check gives up after 10 s instead of waiting forever).
+ * never answers. The bucket check runs after the port is bound (it used to delay it by up to 10 s)
+ * and still gives up after 10 s.
  * Spawns the real server against documind_test with MinIO pointed at a silent local socket.
  */
 const net = require('net');
@@ -51,7 +52,7 @@ test('the server listens although the bucket check never gets an answer', async 
     if (status !== 200) await new Promise(r => setTimeout(r, 500));
   }
   expect({ status, exited: child.exitCode }).toEqual({ status: 200, exited: null });
-  // It waited for the check, gave up after 10 s, then bound the port (console output is silenced in tests)
-  expect(Date.now() - started).toBeGreaterThanOrEqual(9000);
+  expect(sockets.size).toBeGreaterThan(0); // the check was started...
+  expect(output).not.toMatch(/bucket initialization warning/); // ...and had not finished yet
   expect(output).not.toMatch(/Refusing to start/);
 });

@@ -9,6 +9,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/server.js",
+    "build:api": "esbuild src/server.js --bundle --platform=node --target=node24 --external:argon2 --external:pg-cloudflare --sourcemap --sources-content=false --log-level=warning --outfile=dist/api/server.js",
     "dev": "nodemon src/server.js",
     "test": "jest --runInBand --detectOpenHandles --forceExit",
     "test:watch": "jest --watch",
@@ -47,6 +48,7 @@
     "zod": "^4.6.5"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "jest": "^30.5.1",
     "nodemon": "^3.1.14",
     "pdf-lib": "^1.17.1",

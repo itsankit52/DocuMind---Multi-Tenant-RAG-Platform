@@ -23,35 +23,42 @@ const BUCKET_CHECK_TIMEOUT_MS = 10000;
 let server;
 let stopIdentityRetention = null;
 
+/** Create the bucket when it is missing. Only warns on failure: uploads report their own error. */
+async function checkBucket() {
+  // Audit INF-10: a storage endpoint that accepts the connection but never answers is reported
+  // instead of being waited for forever.
+  let timer;
+  try {
+    await Promise.race([
+      minioService.ensureBucketExists(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`bucket check timed out after ${BUCKET_CHECK_TIMEOUT_MS}ms`)), BUCKET_CHECK_TIMEOUT_MS);
+      }),
+    ]);
+    console.log(`🪣 MinIO bucket "${env.MINIO_BUCKET}" ready.`);
+  } catch (err) {
+    console.error('⚠️ MinIO bucket initialization warning:', err.message);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function startServer() {
   // Audit INF-02: never serve against a database that lacks a migration this build ships with.
   // Exiting fails the deploy; the previous instance keeps serving until the migration is applied.
   try {
-    await require('./db/schema-check').assertSchemaCurrent(pool);
+    await require('./db/schema-check').assertSchemaCurrentWithRetry(pool);
   } catch (err) {
     console.error('Refusing to start:', err.code === 'SCHEMA_BEHIND' ? err.message : `schema check failed (${err.code || err.message})`);
     await pool.end().catch(() => {});
     process.exit(1);
   }
 
-  try {
-    // Audit INF-10: a storage endpoint that accepts the connection but never answers must not
-    // keep the API from binding its port (the deploy health check would fail with no log line).
-    let timer;
-    await Promise.race([
-      minioService.ensureBucketExists(),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`bucket check timed out after ${BUCKET_CHECK_TIMEOUT_MS}ms`)), BUCKET_CHECK_TIMEOUT_MS);
-      }),
-    ]).finally(() => clearTimeout(timer));
-    console.log(`🪣 MinIO bucket "${env.MINIO_BUCKET}" ready.`);
-  } catch (err) {
-    console.error('⚠️ MinIO bucket initialization warning:', err.message);
-  }
-
   server = app.listen(PORT, () => {
     console.log(`🚀 DocuMind Server running in ${env.NODE_ENV} mode on port ${PORT}`);
   });
+  // Not awaited: a visitor who woke the sleeping free-plan instance should not wait for storage.
+  checkBucket();
   // Audit DB-03: purge expired sign-up links, reset links and refresh tokens.
   stopIdentityRetention = require('./auth/identity-retention').startIdentityRetention();
 }

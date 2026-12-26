@@ -14,6 +14,17 @@ COPY package.json package-lock.json ./
 # running canvas's install script with its vulnerable tar during the build).
 RUN npm ci --omit=dev --omit=optional --no-audit --no-fund && npm cache clean --force
 
+# One-file build of the API. A free Render instance has a fraction of a CPU core and spent most of
+# its wake-up opening ~1400 module files; one file about halves that. It must stay two folders below
+# /app (dist/api/server.js): src/db/schema-check.js finds /app/migrations relative to itself.
+# Left out of the bundle: argon2 (native addon) and pg-cloudflare (not installed, never used here).
+FROM node:${NODE_VERSION} AS bundle
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY src ./src
+RUN npm run build:api
+
 # Runtime base
 FROM node:${NODE_VERSION} AS runtime
 RUN apk add --no-cache tini
@@ -35,6 +46,7 @@ COPY --chown=node:node package.json migrate.js ./
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node src ./src
 COPY --chown=node:node scripts ./scripts
+COPY --from=bundle --chown=node:node /app/dist ./dist
 
 USER node
 ENTRYPOINT ["/sbin/tini", "--"]
@@ -43,4 +55,4 @@ ENTRYPOINT ["/sbin/tini", "--"]
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
   CMD wget -q -O /dev/null "http://127.0.0.1:${PORT:-3000}/health/ready" || exit 1
-CMD ["node", "src/server.js"]
+CMD ["node", "dist/api/server.js"]
