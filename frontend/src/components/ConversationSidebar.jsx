@@ -9,7 +9,7 @@ export function ConversationSidebar({
   hasMore = false, loadingMore = false, onLoadMore,
 }) {
   return (
-    <aside className="conv-sidebar" aria-label="Conversations">
+    <aside id="all-chats" className="conv-sidebar" aria-label="Conversations">
       <div className="conv-sidebar-header">
         <h2>Conversations</h2>
         <button type="button" className="btn btn-primary btn-sm" onClick={onCreate} disabled={creating}>

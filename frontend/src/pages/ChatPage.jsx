@@ -4,6 +4,7 @@ import { canWrite, useAuth } from '../context/AuthContext';
 import { useConversations } from '../hooks/useConversations';
 import { useChat } from '../hooks/useChat';
 import { ConversationSidebar } from '../components/ConversationSidebar';
+import { useMediaQuery } from '../components/Layout';
 import { MessageContent } from '../components/MessageContent';
 import { CitationList } from '../components/CitationList';
 import { Alert, EmptyState, Spinner } from '../components/Feedback';
@@ -26,6 +27,13 @@ export function ChatPage() {
   const [createError, setCreateError] = useState(null);
   const handledPending = useRef(null);
   const writable = canWrite(role);
+
+  // The "All chats" button shows or hides the conversation list. Where the list sits above the chat
+  // (same breakpoint in styles.css) it starts hidden, and closes again once a chat is chosen.
+  const stacked = useMediaQuery('(max-width: 900px)');
+  const [chatsChoice, setChatsChoice] = useState(null);
+  const chatsShown = chatsChoice ?? !stacked;
+  useEffect(() => { if (stacked) setChatsChoice(null); }, [conversationId, stacked]);
 
   // A question typed before any conversation existed: send it once the new one is open
   const pendingQuestion = location.state?.pendingQuestion;
@@ -71,7 +79,7 @@ export function ChatPage() {
   const notFound = chat.loadError?.status === 404;
 
   return (
-    <div className="chat-page">
+    <div className={`chat-page ${chatsShown ? '' : 'chats-hidden'}`}>
       <ConversationSidebar
         conversations={convs.conversations}
         loading={convs.loading}
@@ -88,6 +96,10 @@ export function ChatPage() {
       />
       <section className="chat-panel" aria-label="Chat">
         <header className="chat-header">
+          <button type="button" className="btn btn-secondary btn-sm mr-3 shrink-0" aria-expanded={chatsShown}
+            aria-controls="all-chats" onClick={() => setChatsChoice(!chatsShown)}>
+            <Icon name="messageSquare" size={14} /> All chats
+          </button>
           <h1 className="truncate">
             {conversationId ? (chat.conversation?.title || (chat.loading ? 'Loading…' : 'Conversation')) : 'New conversation'}
           </h1>

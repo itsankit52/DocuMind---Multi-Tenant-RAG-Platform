@@ -38,7 +38,7 @@ const trailFor = (pathname) => (TITLES.find(([re]) => re.test(pathname)) || [nul
 const PHONE_QUERY = '(max-width: 767.98px)';
 // Tablets: it sits beside the page and starts collapsed, to leave the page its width.
 const TABLET_QUERY = '(max-width: 1023.98px)';
-function useMediaQuery(mediaQuery) {
+export function useMediaQuery(mediaQuery) {
   const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(mediaQuery) : null;
   const [matches, setMatches] = useState(() => !!query?.matches);
   useEffect(() => {

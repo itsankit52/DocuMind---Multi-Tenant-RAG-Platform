@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { conversationApi } from './apiMock';
 import { mockSignedIn, renderApp, resetApiMocks } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
@@ -90,6 +91,44 @@ describe('phone drawer', () => {
     expect(document.body.style.overflow).toBe('');
     await resize(375);
     expectClosed();
+  });
+});
+
+describe('"All chats" button', () => {
+  const page = () => document.querySelector('.chat-page');
+  const openChat = async (w) => {
+    width = w;
+    const conv = (id, title) => ({ id, title, updated_at: '2026-12-20T10:00:00Z' });
+    conversationApi.list.mockResolvedValue({ conversations: [conv('c1', 'First'), conv('c2', 'Second')] });
+    conversationApi.get.mockImplementation(id => Promise.resolve({ conversation: conv(id, id === 'c1' ? 'First' : 'Second'), messages: [] }));
+    renderApp('/chat/c1');
+    await screen.findByRole('heading', { level: 1, name: 'First' });
+    return userEvent.setup();
+  };
+
+  it('on a desktop the list is shown as before, and the button hides and shows it', async () => {
+    const user = await openChat(1440);
+    const toggle = button('All chats');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(document.getElementById(toggle.getAttribute('aria-controls'))).toHaveClass('conv-sidebar');
+    await user.click(toggle);
+    expect(page()).toHaveClass('chats-hidden');
+    await user.click(toggle);
+    expect(page()).not.toHaveClass('chats-hidden');
+    await user.click(await screen.findByRole('link', { name: /Second/ }));
+    await screen.findByRole('heading', { level: 1, name: 'Second' });
+    expect(page()).not.toHaveClass('chats-hidden');
+  });
+
+  it('on a phone the button opens the list, and choosing a chat closes it', async () => {
+    const user = await openChat(375);
+    expect(page()).toHaveClass('chats-hidden');
+    await user.click(button('All chats'));
+    expect(button('All chats')).toHaveAttribute('aria-expanded', 'true');
+    expect(page()).not.toHaveClass('chats-hidden');
+    await user.click(await screen.findByRole('link', { name: /Second/ }));
+    await screen.findByRole('heading', { level: 1, name: 'Second' });
+    expect(page()).toHaveClass('chats-hidden');
   });
 });
 

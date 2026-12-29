@@ -259,6 +259,8 @@
 
   /* Chat */
   .chat-page { @apply grid h-full grid-cols-[272px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)]; }
+  .chat-page.chats-hidden { @apply grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]; }
+  .chat-page.chats-hidden .conv-sidebar { @apply hidden; }
   .conv-sidebar { @apply flex min-h-0 flex-col overflow-y-auto border-r border-line bg-surface-2 p-3; }
   .conv-sidebar-header { @apply mb-3 flex items-center justify-between gap-2 px-1; }
   .conv-sidebar-header h2 { @apply m-0 text-[13px] font-semibold; }
