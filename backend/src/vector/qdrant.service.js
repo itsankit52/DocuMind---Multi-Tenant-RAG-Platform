@@ -35,6 +35,7 @@ class QdrantService {
     this._verifiedCollections = new Set();
     // Creating the pool opens nothing; connections are made on the first request.
     this.dispatcher = config.dispatcher || new Agent(POOL_OPTIONS);
+    this.lastResponseAt = 0; // read by qdrant-warmer.js
     // Upsert request bounds (P1-5); validated here so a bad value fails at construction.
     this.upsertBatchLimits = resolveBatchLimits({ maxBytes: config.upsertBatchMaxBytes, maxPoints: config.upsertBatchMaxPoints });
   }
@@ -83,6 +84,7 @@ class QdrantService {
     }
 
     const text = await response.text();
+    this.lastResponseAt = Date.now();
     let data;
     try {
       data = text ? JSON.parse(text) : {};

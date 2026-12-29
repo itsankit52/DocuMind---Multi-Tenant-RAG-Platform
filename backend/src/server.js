@@ -16,6 +16,7 @@ const { streamRegistry } = require('./sse/sse-session');
 const minioService = require('./storage/minio.service');
 const rabbitmqService = require('./queue/rabbitmq.service');
 const qdrantService = require('./vector/qdrant.service');
+const qdrantWarmer = require('./vector/qdrant-warmer');
 
 const PORT = env.PORT;
 const BUCKET_CHECK_TIMEOUT_MS = 10000;
@@ -102,6 +103,7 @@ ${signal} signal received. Closing HTTP server and resources...`);
 
   // Refuse new SSE streams and abort in-flight ones (upstream LLM requests are cancelled,
   // clients receive an SERVER_SHUTTING_DOWN error event) so server.close() can drain.
+  qdrantWarmer.stop();
   const activeStreams = streamRegistry.activeCount();
   streamRegistry.beginShutdown();
   if (activeStreams > 0) {

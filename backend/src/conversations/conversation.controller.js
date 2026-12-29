@@ -33,6 +33,7 @@ const env = require('../config/env');
 const AppError = require('../utils/AppError');
 const logger = require('../observability/logger');
 const usageGuard = require('../ai/usage-guard');
+const qdrantWarmer = require('../vector/qdrant-warmer');
 
 /** Audit RAG-07: a request refused before any AI work (4xx) gives its daily-budget unit back. */
 const refundIfRefused = async (refund, err) => {
@@ -51,6 +52,12 @@ const chatRateLimiter = rateLimiter({
     `ratelimit:chat:${req.tenantId || req.ip}:${req.user ? req.user.id : req.ip}`,
 });
 
+// ─── Qdrant connection (Phase 5) ─────────────────────────────────────────────
+// Open it in the background while the user reads or types; the request never waits for it.
+// The list is also loaded by the dashboard, so it does not start the keep-alive.
+const warmSearch = (req, res, next) => { qdrantWarmer.warm(); next(); };
+const chatInUse = (req, res, next) => { qdrantWarmer.activity(); next(); };
+
 // ─── Helper: extract tenant id ────────────────────────────────────────────────
 function getOrgId(req, res) {
   return res.locals.tenantId || req.tenantId;
@@ -63,6 +70,7 @@ function getOrgId(req, res) {
 router.post(
   '/',
   checkRole(['admin', 'member', 'viewer']),
+  chatInUse,
   async (req, res, next) => {
     try {
       const orgId = getOrgId(req, res);
@@ -92,6 +100,7 @@ router.post(
 router.get(
   '/',
   checkRole(['admin', 'member', 'viewer']),
+  warmSearch,
   async (req, res, next) => {
     try {
       const orgId = getOrgId(req, res);
@@ -121,6 +130,7 @@ router.get(
 router.get(
   '/:conversationId',
   checkRole(['admin', 'member', 'viewer']),
+  chatInUse,
   async (req, res, next) => {
     try {
       const orgId = getOrgId(req, res);
@@ -210,6 +220,7 @@ router.delete(
 router.get(
   '/:conversationId/messages',
   checkRole(['admin', 'member', 'viewer']),
+  chatInUse,
   async (req, res, next) => {
     try {
       const orgId = getOrgId(req, res);
@@ -243,6 +254,7 @@ router.post(
   '/:conversationId/messages',
   checkRole(['admin', 'member', 'viewer']),
   chatRateLimiter,
+  chatInUse,
   async (req, res, next) => {
     let refund = null;
     try {
@@ -302,6 +314,7 @@ router.post(
   '/:conversationId/messages/stream',
   checkRole(['admin', 'member', 'viewer']),
   chatRateLimiter,
+  chatInUse,
   async (req, res, next) => {
     if (streamRegistry.isShuttingDown()) {
       return next(new AppError('Server is shutting down. Please retry shortly.', 503));
