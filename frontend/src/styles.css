@@ -174,6 +174,7 @@
   .sidebar { @apply flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-line bg-surface-2 px-3 py-4; }
   .brand { @apply inline-flex items-center gap-2 text-[15px] font-semibold tracking-tight text-ink no-underline; }
   .brand-sidebar { @apply px-2; }
+  .sidebar-top { @apply flex items-center justify-between gap-2; }
   .org-switcher { @apply flex flex-col gap-1 px-1; }
   .org-switcher .field-label { @apply m-0 px-1 font-mono text-[10.5px] font-medium tracking-[0.08em] text-muted uppercase; }
   .org-switcher .input { @apply bg-surface font-medium; }
@@ -192,7 +193,6 @@
   .user-email { @apply overflow-hidden text-[12px] text-ellipsis whitespace-nowrap text-muted; }
   .app-main { @apply flex min-h-0 min-w-0 flex-col; }
   .app-header { @apply flex h-14 shrink-0 items-center gap-3 border-b border-line bg-surface px-6; }
-  .menu-toggle { @apply hidden; }
   .crumbs { @apply m-0 flex min-w-0 items-center gap-1.5 p-0 text-[13.5px] text-muted; }
   .crumbs li { @apply flex min-w-0 list-none items-center gap-1.5; }
   .crumbs [aria-current] { @apply truncate font-medium text-ink; }
@@ -200,7 +200,9 @@
   .main { @apply relative min-h-0 min-w-0 flex-1 overflow-y-auto; }
   /* focused by the app after navigation (audit FE-14), not a control: no ring */
   .main:focus, .main:focus-visible { @apply shadow-none outline-none; }
-  .backdrop { @apply hidden; }
+  .backdrop { @apply fixed inset-0 z-20 bg-ink/30; }
+  .nav-collapsed { @apply grid-cols-[minmax(0,1fr)]; }
+  .nav-collapsed .sidebar { @apply hidden; }
   .page { @apply mx-auto w-full max-w-[1120px] px-6 py-8; }
   .page-header { @apply mb-6 flex flex-wrap items-end justify-between gap-4; }
   .page-header h1 { @apply m-0; }
@@ -353,12 +355,14 @@
     .chat-page { @apply grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]; }
     .conv-sidebar { @apply max-h-[30vh] border-r-0 border-b; }
   }
-  @media (max-width: 768px) {
+  /* Phones: the sidebar is a drawer over the page (same breakpoint in Layout.jsx) */
+  @media (max-width: 767.98px) {
     .app-shell { @apply grid-cols-[minmax(0,1fr)]; }
-    .sidebar { @apply fixed inset-y-0 left-0 z-30 w-[min(280px,85vw)] -translate-x-full transition-transform duration-200; }
+    .sidebar { @apply fixed inset-y-0 left-0 z-30 w-[min(280px,85vw)] -translate-x-full overscroll-contain transition-transform duration-200 motion-reduce:transition-none; }
     .menu-open .sidebar { @apply translate-x-0; }
-    .menu-open .backdrop { @apply fixed inset-0 z-20 block bg-ink/30; }
-    .menu-toggle { @apply inline-flex; }
+    .crumbs .hide-sm { @apply hidden; } /* .crumbs li would win; leaves the room to the page name */
+  }
+  @media (max-width: 768px) {
     .app-header { @apply px-3; }
     .page { @apply px-4 py-6; }
     .hide-sm { @apply hidden; }

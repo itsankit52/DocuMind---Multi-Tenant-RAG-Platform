@@ -34,19 +34,30 @@ const TITLES = [
 
 const trailFor = (pathname) => (TITLES.find(([re]) => re.test(pathname)) || [null, ['DocuMind']])[1];
 
-// Matches the CSS breakpoint where the sidebar becomes an off-canvas drawer (styles.css).
-const NARROW_QUERY = '(max-width: 768px)';
-function useNarrowScreen() {
-  const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(NARROW_QUERY) : null;
-  const [narrow, setNarrow] = useState(() => !!query?.matches);
+// Phones: the sidebar is an off-canvas drawer (same breakpoint in styles.css).
+const PHONE_QUERY = '(max-width: 767.98px)';
+// Tablets: it sits beside the page and starts collapsed, to leave the page its width.
+const TABLET_QUERY = '(max-width: 1023.98px)';
+function useMediaQuery(mediaQuery) {
+  const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(mediaQuery) : null;
+  const [matches, setMatches] = useState(() => !!query?.matches);
   useEffect(() => {
     if (!query) return undefined;
-    const onChange = () => setNarrow(query.matches);
+    const onChange = () => setMatches(query.matches);
     onChange();
     query.addEventListener?.('change', onChange);
     return () => query.removeEventListener?.('change', onChange);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return narrow;
+  return matches;
+}
+
+// Whether the user collapsed the sidebar on a tablet or desktop; null until they choose.
+const COLLAPSED_KEY = 'documind.sidebarCollapsed';
+function readCollapsed() {
+  try {
+    const saved = window.localStorage.getItem(COLLAPSED_KEY);
+    return saved === null ? null : saved === 'true';
+  } catch { return null; }
 }
 
 function RoleBadge({ role }) {
@@ -79,18 +90,49 @@ function Breadcrumbs({ orgName, pathname }) {
 
 export function Layout() {
   const { user, organizations, activeOrganization, role, selectOrganization, logout } = useAuth();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [drawerPath, setDrawerPath] = useState(null); // the page the drawer was opened on
+  const [collapsedChoice, setCollapsedChoice] = useState(readCollapsed);
   const [switchError, setSwitchError] = useState(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
 
-  useEffect(() => { setMenuOpen(false); }, [location.pathname]);
+  const phone = useMediaQuery(PHONE_QUERY);
+  const tablet = useMediaQuery(TABLET_QUERY);
+  // Tied to the page, so navigating closes the drawer in the same render: the page is usable again
+  // (not inert) before focus moves into it below.
+  const drawerOpen = phone && drawerPath === location.pathname;
+  const collapsed = !phone && (collapsedChoice ?? tablet);
+  const closeDrawer = () => setDrawerPath(null);
+  useEffect(() => { setDrawerPath(null); }, [location.pathname, phone]);
+
+  const toggleSidebar = () => {
+    if (phone) { setDrawerPath(location.pathname); return; }
+    setCollapsedChoice(!collapsed);
+    try { window.localStorage.setItem(COLLAPSED_KEY, String(!collapsed)); } catch { /* not remembered */ }
+  };
+
+  // The open drawer: focus starts on its close button and returns to the menu button, Escape
+  // closes it, and the page behind does not scroll.
+  const toggleRef = useRef(null);
+  const closeRef = useRef(null);
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    closeRef.current?.focus({ preventScroll: true });
+    const onKey = (e) => { if (e.key === 'Escape') setDrawerPath(null); };
+    window.addEventListener('keydown', onKey);
+    const { overflow } = document.body.style;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+      toggleRef.current?.focus({ preventScroll: true });
+    };
+  }, [drawerOpen]);
 
   // Audit FE-14: each page has its own document title, and after an in-app navigation focus moves
   // to the new page (unless the page already put it inside main), so screen readers announce it.
-  const narrow = useNarrowScreen();
   const mainRef = useRef(null);
   const firstPath = useRef(true);
   useEffect(() => {
@@ -101,12 +143,6 @@ export function Layout() {
     if (main && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
   }, [location.pathname]);
   useEffect(() => () => { document.title = 'DocuMind'; }, []);
-  useEffect(() => {
-    if (!menuOpen) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') setMenuOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [menuOpen]);
 
   const onSwitch = async (e) => {
     const id = e.target.value;
@@ -136,11 +172,19 @@ export function Layout() {
   const displayName = user?.fullName || user?.email || '';
 
   return (
-    <div className={`app-shell ${menuOpen ? 'menu-open' : ''}`}>
-      <a href="#main" className="skip-link">Skip to content</a>
+    <div className={`app-shell ${drawerOpen ? 'menu-open' : ''} ${collapsed ? 'nav-collapsed' : ''}`}>
+      <a href="#main" className="skip-link" inert={drawerOpen}>Skip to content</a>
       {/* Audit FE-14: the closed off-canvas sidebar is out of the tab order and accessibility tree */}
-      <aside id="sidebar" className="sidebar" inert={narrow && !menuOpen}>
-        <Link to="/" className="brand brand-sidebar"><LogoMark size={26} /> DocuMind</Link>
+      <aside id="sidebar" className="sidebar" inert={phone && !drawerOpen}
+        onClick={(e) => { if (e.target.closest('a')) closeDrawer(); /* also the link of the current page */ }}>
+        <div className="sidebar-top">
+          <Link to="/" className="brand brand-sidebar"><LogoMark size={26} /> DocuMind</Link>
+          {phone && (
+            <button ref={closeRef} type="button" className="btn btn-icon" aria-label="Close navigation" onClick={closeDrawer}>
+              <Icon name="x" size={18} />
+            </button>
+          )}
+        </div>
 
         <div className="org-switcher">
           <label className="field-label" htmlFor="org-switcher">Organization</label>
@@ -190,19 +234,20 @@ export function Layout() {
           )}
         </div>
       </aside>
-      {menuOpen && <div className="backdrop" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+      {drawerOpen && <div className="backdrop" onClick={closeDrawer} aria-hidden="true" />}
 
-      <div className="app-main">
+      <div className="app-main" inert={drawerOpen}>
         <header className="app-header">
           <button
+            ref={toggleRef}
             type="button"
-            className="btn btn-icon menu-toggle"
-            aria-label={menuOpen ? 'Close navigation' : 'Open navigation'}
-            aria-expanded={menuOpen}
+            className="btn btn-icon"
+            aria-label={phone || collapsed ? 'Open navigation' : 'Collapse navigation'}
+            aria-expanded={phone ? drawerOpen : !collapsed}
             aria-controls="sidebar"
-            onClick={() => setMenuOpen(o => !o)}
+            onClick={toggleSidebar}
           >
-            <Icon name={menuOpen ? 'x' : 'menu'} size={18} />
+            <Icon name="menu" size={18} />
           </button>
           <Breadcrumbs orgName={activeOrganization?.name} pathname={location.pathname} />
           <RoleBadge role={role} />

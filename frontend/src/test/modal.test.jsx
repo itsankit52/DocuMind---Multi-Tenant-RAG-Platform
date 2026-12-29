@@ -30,7 +30,7 @@ describe('App layout (audit FE-14)', () => {
     const { mockSignedIn, renderApp, resetApiMocks } = await import('./utils');
     resetApiMocks();
     mockSignedIn();
-    vi.stubGlobal('matchMedia', (q) => ({ matches: narrow && q === '(max-width: 768px)', media: q, addEventListener() {}, removeEventListener() {} }));
+    vi.stubGlobal('matchMedia', (q) => ({ matches: narrow && q.startsWith('(max-width'), media: q, addEventListener() {}, removeEventListener() {} }));
     renderApp('/');
     await screen.findByRole('heading', { level: 1, name: 'Dashboard' });
   };
