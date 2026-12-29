@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Modal } from '../components/Modal';
 
@@ -51,12 +51,12 @@ describe('App layout (audit FE-14)', () => {
 
   it('sets a page title per route and moves focus to the new page after navigating', async () => {
     await setup({ narrow: false });
-    expect(document.title).toBe('Dashboard · DocuMind');
+    await waitFor(() => expect(document.title).toBe('Dashboard · DocuMind')); // set in an effect, after the render
     const user = userEvent.setup();
     const link = within(screen.getByRole('navigation', { name: 'Main' })).getByRole('link', { name: 'Settings' });
     await user.click(link);
     await screen.findByRole('heading', { level: 1, name: 'Settings' });
-    expect(document.title).toBe('Settings · DocuMind');
-    expect(screen.getByRole('main')).toHaveFocus();
+    await waitFor(() => expect(document.title).toBe('Settings · DocuMind'));
+    await waitFor(() => expect(screen.getByRole('main')).toHaveFocus());
   });
 });
