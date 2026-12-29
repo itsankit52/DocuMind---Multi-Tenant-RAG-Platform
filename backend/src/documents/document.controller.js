@@ -90,6 +90,16 @@ const listQuerySchema = zod.object({
   sort: zod.enum(['newest', 'oldest', 'name', 'size']).optional(),
 });
 
+// Totals for the dashboard (before '/:id' routes, which would match "summary")
+router.get('/summary', checkRole(['admin', 'member', 'viewer']), async (req, res, next) => {
+  try {
+    const summary = await documentService.getSummary({ orgId: res.locals.tenantId || req.tenantId });
+    res.status(200).json({ status: 'success', data: { summary } });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // 2. List documents (Admin, Member, Viewer)
 router.get('/', checkRole(['admin', 'member', 'viewer']), async (req, res, next) => {
   try {

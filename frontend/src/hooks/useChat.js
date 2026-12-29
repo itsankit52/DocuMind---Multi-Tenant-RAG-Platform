@@ -16,6 +16,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { conversationApi } from '../api/endpoints';
 import { streamChatMessage } from '../api/sse';
 
+export const HISTORY_PAGE = 50; // messages loaded at once; older ones on request
+
 let localSeq = 0;
 const localId = (prefix) => `${prefix}-local-${Date.now()}-${++localSeq}`;
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : localId('key'));
@@ -41,6 +43,9 @@ export function useChat(conversationId, { onActivity } = {}) {
   const [loadedFor, setLoadedFor] = useState(null);
   const loading = !!conversationId && loadedFor !== conversationId;
   const [loadError, setLoadError] = useState(null);
+  // Older messages than those shown: { more, loading, error }
+  const [older, setOlder] = useState({ more: false });
+  const olderController = useRef(null);
   const [streaming, setStreaming] = useState(false);
   const controllerRef = useRef(null);
   const sessionRef = useRef(null); // { detached } of the stream this hook is showing
@@ -65,6 +70,7 @@ export function useChat(conversationId, { onActivity } = {}) {
     setMessages([]);
     setConversation(null);
     setLoadError(null);
+    setOlder({ more: false });
     if (!conversationId) return undefined;
 
     const loadController = new AbortController();
@@ -74,10 +80,11 @@ export function useChat(conversationId, { onActivity } = {}) {
       setConversation(created);
       setLoadedFor(conversationId);
     } else {
-      conversationApi.get(conversationId, { signal: loadController.signal })
+      conversationApi.get(conversationId, { limit: HISTORY_PAGE, signal: loadController.signal })
         .then((result) => {
           setConversation(result?.conversation || null);
           setMessages((result?.messages || []).map(fromServer));
+          setOlder({ more: !!result?.hasMore });
         })
         .catch((err) => { if (!err.cancelled) setLoadError(err); })
         .finally(() => { if (!loadController.signal.aborted) setLoadedFor(conversationId); });
@@ -85,6 +92,8 @@ export function useChat(conversationId, { onActivity } = {}) {
 
     return () => {
       loadController.abort();
+      olderController.current?.abort();
+      olderController.current = null;
       // Detach, do not abort: the answer is still generated and saved (FE-06)
       sessionRef.current?.detach();
       sessionRef.current = null;
@@ -181,6 +190,25 @@ export function useChat(conversationId, { onActivity } = {}) {
     return true;
   }, [conversationId]);
 
+  /** Put the page of messages before the first shown one in front of it. */
+  const loadOlder = useCallback(async () => {
+    const before = messagesRef.current[0]?.id;
+    if (!conversationId || !before || olderController.current) return;
+    const controller = new AbortController();
+    olderController.current = controller;
+    setOlder({ more: true, loading: true });
+    try {
+      const result = await conversationApi.get(conversationId, { limit: HISTORY_PAGE, before, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setMessages(prev => [...(result?.messages || []).map(fromServer), ...prev]);
+      setOlder({ more: !!result?.hasMore });
+    } catch (err) {
+      if (!controller.signal.aborted) setOlder({ more: true, error: err });
+    } finally {
+      if (olderController.current === controller) olderController.current = null;
+    }
+  }, [conversationId]);
+
   const stop = useCallback(() => {
     controllerRef.current?.abort();
   }, []);
@@ -201,5 +229,5 @@ export function useChat(conversationId, { onActivity } = {}) {
     send(userMsg.content, { documentIds: userMsg.documentIds });
   }, [send]);
 
-  return { conversation, messages, loading, loadError, streaming, send, stop, retry, openNew };
+  return { conversation, messages, loading, loadError, streaming, send, stop, retry, openNew, older, loadOlder };
 }

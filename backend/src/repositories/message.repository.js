@@ -67,10 +67,11 @@ const OWNED = 'EXISTS (SELECT 1 FROM conversations cv WHERE cv.id = messages.con
  * @param {string} conversationId
  * @param {object} opts
  * @param {string} opts.userId     - Owner of the conversation (required)
- * @param {number} [opts.limit]    - Only the N most recent messages (for the context window)
+ * @param {number} [opts.limit]    - Only the N most recent messages (context window, history pages)
+ * @param {string} [opts.before]   - With limit: only messages older than this message of the conversation
  * @returns {Promise<Array>}
  */
-async function getConversationMessages(client, conversationId, { limit, userId } = {}) {
+async function getConversationMessages(client, conversationId, { limit, before, userId } = {}) {
   const owner = ownerOf(userId);
   if (limit && limit > 0) {
     // Return the N most recent messages, but in ascending order for display
@@ -78,11 +79,12 @@ async function getConversationMessages(client, conversationId, { limit, userId }
       `SELECT * FROM (
          SELECT * FROM messages
          WHERE conversation_id = $1 AND ${OWNED}
+         ${before ? 'AND (created_at, id) < (SELECT b.created_at, b.id FROM messages b WHERE b.id = $4 AND b.conversation_id = $1)' : ''}
          ORDER BY created_at DESC, id DESC
          LIMIT $3
        ) sub
        ORDER BY created_at ASC, id ASC`,
-      [conversationId, owner, limit],
+      before ? [conversationId, owner, limit, before] : [conversationId, owner, limit],
     );
     return rows;
   }

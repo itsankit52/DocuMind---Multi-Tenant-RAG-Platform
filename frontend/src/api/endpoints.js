@@ -92,6 +92,8 @@ export const documentApi = {
     const filters = Object.fromEntries(Object.entries({ search, status, type, sort }).filter(([, v]) => v));
     return http.get('/documents', { params: { page, limit, ...filters }, ...config }).then(data);
   },
+  // → { summary: { total, ready, processing, failed, bytes } } over all documents
+  summary: () => http.get('/documents/summary').then(data),
   get: (id) => http.get(`/documents/${encodeURIComponent(id)}`).then(data),
   processing: (id) => http.get(`/documents/${encodeURIComponent(id)}/processing`).then(data),
   upload: (file, { onProgress, signal } = {}) => {
@@ -116,8 +118,10 @@ export const conversationApi = {
   list: ({ page = 1, limit = 50 } = {}, config = {}) =>
     http.get('/conversations', { params: { page, limit }, ...config }).then(data),
   create: (title) => http.post('/conversations', title ? { title } : {}).then(data),
-  // { conversation, messages[] } — assistant messages include persisted `citations`
-  get: (id, config = {}) => http.get(`/conversations/${encodeURIComponent(id)}`, config).then(data),
+  // { conversation, messages[], hasMore } — assistant messages include persisted `citations`.
+  // limit: only the newest messages; before (a message id): the ones just older than it
+  get: (id, { limit, before, ...config } = {}) =>
+    http.get(`/conversations/${encodeURIComponent(id)}`, { params: { limit, before }, ...config }).then(data),
   rename: (id, title) => http.patch(`/conversations/${encodeURIComponent(id)}`, { title }).then(data),
   remove: (id) => http.delete(`/conversations/${encodeURIComponent(id)}`),
 };

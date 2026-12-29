@@ -11,9 +11,9 @@ import { fileTypeLabel, formatBytes, formatDateTime, isDocumentPending } from '.
 const STATS_SAMPLE = 100; // largest page the list API returns
 
 /**
- * Organization overview. Every number comes from an existing endpoint (no stats API exists):
- * document/conversation totals from list pagination, members from the admin-only members list,
- * storage and status counts summed over the most recent documents.
+ * Organization overview. Document/conversation totals come from list pagination, members from the
+ * admin-only members list; storage and status counts are summed over the loaded documents, or
+ * come from the documents summary when there are more documents than that.
  */
 export function DashboardPage() {
   const { activeOrganization, user, role } = useAuth();
@@ -38,7 +38,7 @@ export function DashboardPage() {
     return acc;
   }, { ready: 0, failed: 0, processing: 0, bytes: 0 });
   const partial = docs.totalCount > docs.documents.length;
-  const exact = useExactStatusCounts(orgId, !docs.loading && partial, docs.totalCount);
+  const exact = useDocumentSummary(orgId, !docs.loading && partial, docs.totalCount);
   const firstName = user?.fullName?.split(' ')[0];
   const dash = (loading, value) => (loading ? '…' : value);
 
@@ -71,8 +71,8 @@ export function DashboardPage() {
         ) : (
           <Stat icon="shieldCheck" label="Your role" value={ROLE_LABELS[role] || '—'} />
         )}
-        <Stat icon="hardDrive" label="Storage used" value={dash(docs.loading, formatBytes(counts.bytes))}
-          note={!docs.loading && partial ? `Across your ${docs.documents.length} most recent documents` : null} />
+        <Stat icon="hardDrive" label="Storage used" value={dash(docs.loading, formatBytes(partial && exact ? exact.bytes : counts.bytes))}
+          note={!docs.loading && partial && !exact ? `Across your ${docs.documents.length} most recent documents` : null} />
       </section>
 
       <div className="two-col">
@@ -143,19 +143,17 @@ function statusNote({ ready, processing, failed }) {
 }
 
 /**
- * Audit FE-15: with more documents than the dashboard loads, per-status counts come from the
- * list endpoint's status filter (one 1-row request each) instead of the newest 100 only.
- * null until known (or when a request fails: no partial numbers are shown as totals).
+ * Audit FE-15, Phase 6: with more documents than the dashboard loads, status counts and storage
+ * come from one summary request instead of the newest 100 only.
+ * null until known (or when it fails: no partial numbers are shown as totals).
  */
-function useExactStatusCounts(orgId, enabled, totalCount) {
+function useDocumentSummary(orgId, enabled, totalCount) {
   const [counts, setCounts] = useState(null);
   useEffect(() => {
     setCounts(null);
     if (!enabled || !orgId) return undefined;
     let alive = true;
-    const count = (status) => documentApi.list({ page: 1, limit: 1, status }).then(r => r?.pagination?.totalCount ?? 0);
-    Promise.all([count('ready'), count('pending'), count('failed')])
-      .then(([ready, processing, failed]) => alive && setCounts({ ready, processing, failed }), () => {});
+    documentApi.summary().then(r => alive && setCounts(r?.summary || null), () => {});
     return () => { alive = false; };
   }, [orgId, enabled, totalCount]);
   return counts;

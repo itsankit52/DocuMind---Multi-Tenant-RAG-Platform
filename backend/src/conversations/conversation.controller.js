@@ -21,6 +21,7 @@
  */
 
 const express = require('express');
+const zod = require('zod');
 const router = express.Router();
 const conversationService = require('./conversation.service');
 const chatService = require('./chat.service');
@@ -57,6 +58,13 @@ const chatRateLimiter = rateLimiter({
 // The list is also loaded by the dashboard, so it does not start the keep-alive.
 const warmSearch = (req, res, next) => { qdrantWarmer.warm(); next(); };
 const chatInUse = (req, res, next) => { qdrantWarmer.activity(); next(); };
+
+// Phase 6: optional history paging. Without these parameters the whole history is returned.
+const HISTORY_PAGE = 50;
+const historyQuerySchema = zod.object({
+  limit: zod.coerce.number().int().min(1).max(100).optional(),
+  before: zod.uuid().optional(), // a message id: return the messages just older than it
+});
 
 // ─── Helper: extract tenant id ────────────────────────────────────────────────
 function getOrgId(req, res) {
@@ -125,7 +133,7 @@ router.get(
 
 // ─────────────────────────────────────────────────────────────────────────────
 // GET /api/conversations/:conversationId
-// Get a conversation with its full message history.
+// Get a conversation with its message history (?limit=&before= for one page of it).
 // ─────────────────────────────────────────────────────────────────────────────
 router.get(
   '/:conversationId',
@@ -135,11 +143,16 @@ router.get(
     try {
       const orgId = getOrgId(req, res);
       const { conversationId } = req.params;
+      const paging = historyQuerySchema.safeParse(req.query);
+      if (!paging.success) return next(new AppError('Invalid limit or before.', 400));
+      const { before, limit = before && HISTORY_PAGE } = paging.data;
 
       const result = await conversationService.getConversationWithMessages({
         organizationId: orgId,
         userId: req.user.id,
         conversationId,
+        limit,
+        before,
       });
 
       res.status(200).json({

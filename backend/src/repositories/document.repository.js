@@ -126,6 +126,20 @@ async function listByOrganization(client, { page = 1, limit = 20, search, status
   };
 }
 
+/** Phase 6: exact counts per status group and total size of the tenant's documents (RLS). */
+async function summarize(client) {
+  const { rows: [r] } = await client.query(
+    `SELECT count(*)::int AS total,
+            count(*) FILTER (WHERE status = ANY($1))::int AS ready,
+            count(*) FILTER (WHERE status = ANY($2))::int AS processing,
+            count(*) FILTER (WHERE status = ANY($3))::int AS failed,
+            coalesce(sum(file_size), 0)::text AS bytes
+       FROM documents WHERE deleted_at IS NULL`,
+    [STATUS_GROUPS.ready, STATUS_GROUPS.pending, STATUS_GROUPS.failed],
+  );
+  return { ...r, bytes: Number(r.bytes) };
+}
+
 /** Phase 5.3: an earlier, non-deleted document with the same content in this tenant (RLS). */
 async function findDuplicateByChecksum(client, checksum) {
   if (!checksum) return null;
@@ -164,6 +178,7 @@ module.exports = {
   findById,
   markProcessing,
   listByOrganization,
+  summarize,
   softDelete,
   updateMetadata,
   findDuplicateByChecksum,

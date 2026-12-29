@@ -108,10 +108,10 @@ async function getCitationsByMessageId(client, messageId, userId) {
 }
 
 /**
- * Retrieve citations for all assistant messages in a conversation.
- * Useful for loading full conversation history with sources.
+ * Retrieve citations for all assistant messages in a conversation, or only for `messageIds`
+ * (one page of its history).
  */
-async function getCitationsByConversationId(client, conversationId, userId) {
+async function getCitationsByConversationId(client, conversationId, userId, messageIds = null) {
   const { rows } = await client.query(
     `SELECT
        c.id,
@@ -126,9 +126,9 @@ async function getCitationsByConversationId(client, conversationId, userId) {
      FROM citations c
      JOIN messages m ON m.id = c.message_id
      JOIN conversations cv ON cv.id = m.conversation_id
-     WHERE m.conversation_id = $1 AND cv.user_id = $2
+     WHERE m.conversation_id = $1 AND cv.user_id = $2${messageIds ? ' AND c.message_id = ANY($3::uuid[])' : ''}
      ORDER BY m.created_at ASC, c.relevance_score DESC NULLS LAST`,
-    [conversationId, ownerOf(userId)],
+    messageIds ? [conversationId, ownerOf(userId), messageIds] : [conversationId, ownerOf(userId)],
   );
   return rows;
 }

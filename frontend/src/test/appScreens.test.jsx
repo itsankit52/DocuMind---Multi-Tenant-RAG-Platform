@@ -36,17 +36,26 @@ describe('Dashboard', () => {
     expect(stats.getByText('2.0 MB')).toBeInTheDocument(); // sum of file sizes
   });
 
-  it('with more documents than it loads, status counts come from the server totals (audit FE-15)', async () => {
-    const totals = { ready: 230, pending: 12, failed: 8 };
-    documentApi.list.mockImplementation(({ status } = {}) => Promise.resolve(status
-      ? { documents: [doc({ status })], pagination: { totalCount: totals[status] } }
-      : { documents: Array.from({ length: 100 }, (_, i) => doc({ id: `d${i}` })), pagination: { totalCount: 250 } }));
+  it('with more documents than it loads, status counts and storage come from the server totals (audit FE-15)', async () => {
+    documentApi.list.mockResolvedValue({ documents: Array.from({ length: 100 }, (_, i) => doc({ id: `d${i}` })), pagination: { totalCount: 250 } });
+    documentApi.summary.mockResolvedValue({ summary: { total: 250, ready: 230, processing: 12, failed: 8, bytes: 5 * 1024 * 1024 } });
     renderApp('/');
     const stats = within(await screen.findByRole('region', { name: 'Organization statistics' }));
     expect(await stats.findByText('250')).toBeInTheDocument();
     expect(await stats.findByText('230 ready · 12 processing · 8 failed')).toBeInTheDocument();
     expect(stats.queryByText('100 ready')).not.toBeInTheDocument();
-    expect(stats.getByText('Across your 100 most recent documents')).toBeInTheDocument();
+    expect(stats.getByText('5.0 MB')).toBeInTheDocument();
+    expect(stats.queryByText(/most recent documents/)).not.toBeInTheDocument();
+    expect(documentApi.summary).toHaveBeenCalledTimes(1);
+  });
+
+  it('without the summary (e.g. an older API) the partial storage number says what it covers', async () => {
+    documentApi.list.mockResolvedValue({ documents: Array.from({ length: 100 }, (_, i) => doc({ id: `d${i}` })), pagination: { totalCount: 250 } });
+    documentApi.summary.mockRejectedValue(Object.assign(new Error('Document not found.'), { status: 404 }));
+    renderApp('/');
+    const stats = within(await screen.findByRole('region', { name: 'Organization statistics' }));
+    expect(await stats.findByText('Across your 100 most recent documents')).toBeInTheDocument();
+    expect(stats.queryByText('100 ready')).not.toBeInTheDocument();
   });
 
   it('non-admins see their role instead of a member count (members API is admin-only)', async () => {

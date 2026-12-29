@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { canWrite, useAuth } from '../context/AuthContext';
 import { useConversations } from '../hooks/useConversations';
@@ -131,9 +131,25 @@ function MessageList({ chat, hasConversation }) {
   // Counted, not compared by id: a sent message's temporary id is replaced by the server id
   // when the stream starts, which must not pull a reader who scrolled up back down.
   const userCount = useRef(0);
+  // Older messages put in front ("Show earlier messages") are not newly sent ones.
+  const firstId = chat.messages[0]?.id;
+  const countedFrom = useRef(firstId);
+  const prepended = countedFrom.current !== firstId && chat.messages.some(m => m.id === countedFrom.current);
+  countedFrom.current = firstId;
   const users = chat.messages.reduce((n, m) => n + (m.role === 'user' ? 1 : 0), 0);
-  if (users > userCount.current) stickToBottom.current = true;
+  if (users > userCount.current && !prepended) stickToBottom.current = true;
   userCount.current = users;
+
+  // Older messages appear above: keep what the reader was looking at in place (the browser's own
+  // scroll anchoring is off for this list, as Safari has none and it would be applied twice).
+  const shown = useRef({ firstId: null, height: 0 });
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const was = shown.current;
+    if (was.firstId !== firstId && chat.messages.some(m => m.id === was.firstId)) el.scrollTop += el.scrollHeight - was.height;
+    shown.current = { firstId, height: el.scrollHeight };
+  }, [chat.messages, chat.loading, chat.older, firstId]);
 
   // Follow new tokens while the user is at the bottom; don't yank them if they scrolled up.
   // Scroll only the list itself (scrollIntoView would also scroll the page on small screens).
@@ -145,7 +161,16 @@ function MessageList({ chat, hasConversation }) {
   if (chat.loading) return <div className="message-list"><Spinner label="Loading messages…" /></div>;
 
   return (
-    <div className="message-list" ref={listRef} onScroll={onScroll} aria-busy={chat.streaming}>
+    <div className="message-list" style={{ overflowAnchor: 'none' }} ref={listRef} onScroll={onScroll} aria-busy={chat.streaming}>
+      {chat.older.more && (
+        <div className="self-center text-center">
+          {chat.older.error && <p className="message-error small" role="alert">Couldn’t load earlier messages.</p>}
+          <button type="button" className="btn btn-secondary btn-sm" disabled={chat.older.loading}
+            onClick={() => { stickToBottom.current = false; chat.loadOlder(); }}>
+            {chat.older.loading ? 'Loading…' : 'Show earlier messages'}
+          </button>
+        </div>
+      )}
       {chat.messages.length === 0 ? (
         <EmptyState icon="messageSquare" title={hasConversation ? 'No messages yet' : 'Ask a question about your documents'}>
           Answers are grounded in your organization's documents and include their sources.

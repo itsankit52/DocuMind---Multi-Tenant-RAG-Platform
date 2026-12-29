@@ -93,9 +93,10 @@ class ConversationService {
   }
 
   /**
-   * Retrieve a conversation and its full message history.
+   * Retrieve a conversation and its full message history, or with `limit` one page of it: the
+   * newest messages, or those just older than the message `before`. `hasMore`: older ones exist.
    */
-  async getConversationWithMessages({ organizationId, userId, conversationId }) {
+  async getConversationWithMessages({ organizationId, userId, conversationId, limit, before }) {
     if (!organizationId) {
       throw new AppError('Tenant isolation violation: organizationId is required.', 403);
     }
@@ -104,11 +105,14 @@ class ConversationService {
       const conversation = await convRepo.findConversationById(client, conversationId, userId);
       if (!conversation) return null;
 
-      const messages = await messageRepo.getConversationMessages(client, conversationId, { userId });
+      // One extra row tells whether older messages exist
+      const messages = await messageRepo.getConversationMessages(client, conversationId, { userId, before, limit: limit && limit + 1 });
+      const hasMore = !!limit && messages.length > limit;
+      if (hasMore) messages.shift();
 
       // Attach each assistant message's persisted citations (same public fields as the
       // SSE `citation` event) so history keeps its sources after a reload.
-      const citationRows = await citationRepo.getCitationsByConversationId(client, conversationId, userId);
+      const citationRows = await citationRepo.getCitationsByConversationId(client, conversationId, userId, limit ? messages.map(m => m.id) : null);
       const byMessage = new Map();
       for (const c of citationRows) {
         if (!byMessage.has(c.message_id)) byMessage.set(c.message_id, []);
@@ -124,7 +128,7 @@ class ConversationService {
       }
       const withCitations = messages.map(m => ({ ...m, citations: byMessage.get(m.id) || [] }));
 
-      return { conversation, messages: withCitations };
+      return { conversation, messages: withCitations, hasMore };
     });
 
     if (!result) {

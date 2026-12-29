@@ -248,6 +248,11 @@ class DocumentService {
     });
   }
 
+  /** Document counts and total size for the dashboard. */
+  async getSummary({ orgId }) {
+    return withTenantTransaction(orgId, client => docRepo.summarize(client));
+  }
+
   /**
    * Get document metadata by ID under tenant isolation.
    */
