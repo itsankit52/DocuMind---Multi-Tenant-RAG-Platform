@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { ApiError, toApiError } from '../api/client';
 import { streamChatMessage } from '../api/sse';
 import { conversationApi, documentApi } from './apiMock';
-import { deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
+import { answerConfirm, deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
 vi.mock('../api/sse', async (importOriginal) => ({
@@ -87,10 +87,10 @@ describe('Conversation sidebar', () => {
 
   it('deletes the active conversation and leaves it', async () => {
     conversationApi.remove.mockResolvedValue({});
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp('/chat/c1');
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Delete Leave policy' }));
+    await answerConfirm(user, 'Delete');
     expect(conversationApi.remove).toHaveBeenCalledWith('c1');
     await waitFor(() => expect(screen.queryByRole('link', { name: /Leave policy/ })).not.toBeInTheDocument());
     // react-router commits navigation inside a transition, so wait for it instead of asserting synchronously

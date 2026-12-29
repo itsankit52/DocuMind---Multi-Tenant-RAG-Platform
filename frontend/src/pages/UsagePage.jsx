@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import { organizationApi } from '../api/endpoints';
 import { useAuth } from '../context/AuthContext';
-import { Alert, PageHeader, SkeletonRows } from '../components/Feedback';
+import { Alert, EmptyState, PageHeader, SkeletonRows } from '../components/Feedback';
 import { formatBytes } from '../utils/format';
 
 const PERIODS = [7, 30, 90];
@@ -44,9 +44,9 @@ export function UsagePage() {
   return (
     <div className="page">
       <PageHeader title="Usage" description="How this organization uses DocuMind. Counts only; conversations stay private." />
-      <div className="card">
+      <div className="filter-bar">
         <label className="field-label" htmlFor="usage-period">Period</label>
-        <select id="usage-period" className="input role-select" value={days} onChange={e => setDays(Number(e.target.value))}>
+        <select id="usage-period" className="input input-sm" value={days} onChange={e => setDays(Number(e.target.value))}>
           {PERIODS.map(p => <option key={p} value={p}>Last {p} days</option>)}
         </select>
       </div>
@@ -64,12 +64,12 @@ export function UsagePage() {
               note={data.processing.medianSeconds === null ? 'No runs in this period' : `Median ${data.processing.medianSeconds} s`}
             />
           </section>
-          <div className="card table-wrap">
+          <div className="table-wrap mt-6">
             {busyDays.length === 0 ? (
-              <p className="muted">No questions were asked in this period.</p>
+              <EmptyState icon="barChart" title="No questions were asked in this period." />
             ) : (
               <table className="table" aria-label="Questions per day">
-                <thead><tr><th>Day (UTC)</th><th>Questions</th></tr></thead>
+                <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Questions</th></tr></thead>
                 <tbody>
                   {busyDays.map(d => <tr key={d.day}><td>{d.day}</td><td className="tabular-nums">{d.questions}</td></tr>)}
                 </tbody>

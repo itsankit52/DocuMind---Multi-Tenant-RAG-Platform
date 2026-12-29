@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { toApiError } from '../api/client';
 import { useDocuments } from '../hooks/useDocuments';
 import { documentApi } from './apiMock';
-import { deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
+import { answerConfirm, deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
 
@@ -159,21 +159,22 @@ describe('Documents page', () => {
   it('deletes a document after confirmation', async () => {
     documentApi.list.mockResolvedValue(listOf(doc()));
     documentApi.remove.mockResolvedValue({});
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp('/documents');
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Delete policy.pdf' }));
-    expect(confirm).toHaveBeenCalled();
+    expect(documentApi.remove).not.toHaveBeenCalled();
+    await answerConfirm(user, 'Delete', 'Delete "policy.pdf"? This cannot be undone.');
     expect(documentApi.remove).toHaveBeenCalledWith('d1');
     expect(await screen.findByText('No documents yet')).toBeInTheDocument();
   });
 
   it('does not delete when the confirmation is cancelled', async () => {
     documentApi.list.mockResolvedValue(listOf(doc()));
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
     renderApp('/documents');
     const user = userEvent.setup();
     await user.click(await screen.findByRole('button', { name: 'Delete policy.pdf' }));
+    await answerConfirm(user, 'Cancel');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(documentApi.remove).not.toHaveBeenCalled();
   });
 

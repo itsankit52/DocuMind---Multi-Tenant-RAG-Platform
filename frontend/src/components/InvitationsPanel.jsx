@@ -16,6 +16,7 @@ import { invitationApi } from '../api/endpoints';
 import { ROLE_LABELS, ROLES } from '../context/AuthContext';
 import { Alert, EmptyState, Spinner } from './Feedback';
 import { Modal } from './Modal';
+import { useConfirm } from './ConfirmDialog';
 import { Icon } from './Icon';
 import { formatDateTime } from '../utils/format';
 import { resolveInvitationLink } from '../invitations/invitationLink';
@@ -41,6 +42,7 @@ export function InvitationsPanel({ orgId, openCreate = false }) {
   const [notice, setNotice] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [dialog, setDialog] = useState(() => (openCreate ? { type: 'create' } : null)); // null | { type: 'create' } | { type: 'share', link, email, role, resent }
+  const [confirm, confirmDialog] = useConfirm();
   const requestSeq = useRef(0);
   const active = useRef(true);
 
@@ -99,7 +101,9 @@ export function InvitationsPanel({ orgId, openCreate = false }) {
 
   const onRevoke = async (inv) => {
     if (busyId) return;
-    if (!window.confirm(`Revoke the invitation for ${inv.email}? The invitation link will stop working.`)) return;
+    if (!await confirm({
+      title: 'Revoke invitation?', message: `Revoke the invitation for ${inv.email}? The invitation link will stop working.`, confirmLabel: 'Revoke',
+    })) return;
     setBusyId(inv.id);
     setNotice(null);
     setError(null);
@@ -132,13 +136,14 @@ export function InvitationsPanel({ orgId, openCreate = false }) {
         </div>
       </header>
 
-      <div className="invitations-toolbar">
+      <div className="filter-bar">
         <label className="field-label" htmlFor="invitation-status-filter">Status</label>
         <select id="invitation-status-filter" className="input input-sm" value={filter} onChange={onFilter}>
           {STATUS_FILTERS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
         </select>
       </div>
 
+      {confirmDialog}
       {notice && <Alert tone="success" message={notice} onDismiss={() => setNotice(null)} />}
       {error && <Alert error={error} onRetry={load} onDismiss={() => setError(null)} />}
 
@@ -146,7 +151,7 @@ export function InvitationsPanel({ orgId, openCreate = false }) {
         <div className="card"><EmptyState icon="mail" title={filter ? `No ${STATUS_LABELS[filter].toLowerCase()} invitations` : 'No invitations yet'} /></div>
       ) : (
         <div className="table-wrap" aria-busy={loading}>
-          <table className="table">
+          <table className="table table-stack">
             <caption className="visually-hidden">Organization invitations</caption>
             <thead>
               <tr>
@@ -161,11 +166,11 @@ export function InvitationsPanel({ orgId, openCreate = false }) {
             <tbody>
               {invitations.map(inv => (
                 <tr key={inv.id}>
-                  <td className="truncate">{inv.email}</td>
+                  <td className="truncate cell-full font-medium">{inv.email}</td>
                   <td><span className={`badge badge-role badge-role-${inv.role}`}>{ROLE_LABELS[inv.role] || inv.role}</span></td>
                   <td><span className={`badge badge-${STATUS_TONES[inv.status] || 'neutral'}`}>{STATUS_LABELS[inv.status] || inv.status}</span></td>
-                  <td>{formatDateTime(inv.created_at)}</td>
-                  <td>{formatDateTime(inv.expires_at)}</td>
+                  <td data-label="Created">{formatDateTime(inv.created_at)}</td>
+                  <td data-label="Expires">{formatDateTime(inv.expires_at)}</td>
                   <td className="cell-actions">
                     {inv.status === 'pending' && (
                       <>

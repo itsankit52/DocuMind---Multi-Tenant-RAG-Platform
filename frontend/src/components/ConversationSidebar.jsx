@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { Alert, EmptyState, Spinner } from './Feedback';
 import { formatDateTime } from '../utils/format';
 import { Icon } from './Icon';
+import { useConfirm } from './ConfirmDialog';
 
 export function ConversationSidebar({
   conversations, loading, error, activeId, onCreate, onRename, onDelete, onReload, creating,
@@ -42,6 +43,7 @@ function ConversationItem({ conversation, active, onRename, onDelete }) {
   const [title, setTitle] = useState(conversation.title || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [confirm, confirmDialog] = useConfirm();
   const label = conversation.title || 'Untitled conversation';
 
   const save = async (e) => {
@@ -61,7 +63,9 @@ function ConversationItem({ conversation, active, onRename, onDelete }) {
   };
 
   const remove = async () => {
-    if (!window.confirm(`Delete "${label}"? Its messages will no longer be available.`)) return;
+    if (!await confirm({
+      title: 'Delete conversation?', message: `Delete "${label}"? Its messages will no longer be available.`, confirmLabel: 'Delete',
+    })) return;
     setBusy(true);
     setError(null);
     try {
@@ -90,15 +94,15 @@ function ConversationItem({ conversation, active, onRename, onDelete }) {
           {(onRename || onDelete) && (
             <span className="conv-actions">
               {onRename && (
-                <button type="button" className="btn btn-link btn-sm" disabled={busy}
+                <button type="button" className="btn btn-icon" disabled={busy} title="Rename"
                   onClick={() => { setTitle(conversation.title || ''); setEditing(true); }} aria-label={`Rename ${label}`}>
-                  Rename
+                  <Icon name="pencil" size={14} />
                 </button>
               )}
               {onDelete && (
-                <button type="button" className="btn btn-link btn-sm btn-danger-text" disabled={busy}
+                <button type="button" className="btn btn-icon hover:!text-danger" disabled={busy} title="Delete"
                   onClick={remove} aria-label={`Delete ${label}`}>
-                  Delete
+                  <Icon name="trash" size={14} />
                 </button>
               )}
             </span>
@@ -106,6 +110,7 @@ function ConversationItem({ conversation, active, onRename, onDelete }) {
         </>
       )}
       {error && <Alert error={error} onDismiss={() => setError(null)} />}
+      {confirmDialog}
     </li>
   );
 }

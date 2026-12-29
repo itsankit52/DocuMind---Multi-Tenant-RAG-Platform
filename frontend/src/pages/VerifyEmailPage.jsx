@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { authApi } from '../api/endpoints';
 import { Alert } from '../components/Feedback';
+import { PasswordInput } from '../components/PasswordInput';
 import { AuthCard } from './AuthPages';
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -70,10 +71,10 @@ export function VerifyEmailPage() {
         <p>Your email address is almost confirmed. Choose the password for your new account.</p>
         <form onSubmit={onSubmit} noValidate className="form">
           <label className="field-label" htmlFor="verify-password">Password</label>
-          <input id="verify-password" className="input" type="password" autoComplete="new-password"
+          <PasswordInput id="verify-password" autoComplete="new-password"
             value={form.password} onChange={set('password')} required />
           <label className="field-label" htmlFor="verify-confirm">Confirm password</label>
-          <input id="verify-confirm" className="input" type="password" autoComplete="new-password"
+          <PasswordInput id="verify-confirm" autoComplete="new-password"
             value={form.confirm} onChange={set('confirm')} required />
           <Alert error={error} />
           <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>

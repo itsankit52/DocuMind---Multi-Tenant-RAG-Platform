@@ -108,7 +108,7 @@ export function DocumentsPage() {
           </div>
         ) : (
           <div className="table-wrap">
-            <table className="table">
+            <table className="table table-stack">
               <caption className="visually-hidden">Documents</caption>
               <thead>
                 <tr>

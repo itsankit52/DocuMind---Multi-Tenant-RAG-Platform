@@ -7,7 +7,7 @@ import { useConversations } from '../hooks/useConversations';
 import { useDocuments } from '../hooks/useDocuments';
 import { LIST_CACHE_MAX_AGE_MS, listCacheVersion, listKey, readList, writeList } from '../utils/listCache';
 import { authApi, conversationApi, documentApi } from './apiMock';
-import { deferred, mockSignedIn, renderApp, resetApiMocks, USER } from './utils';
+import { answerConfirm, deferred, mockSignedIn, renderApp, resetApiMocks, USER } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
 
@@ -131,13 +131,13 @@ describe('Changes and the remembered lists', () => {
     documentApi.get.mockResolvedValue({ document: doc('d1') });
     documentApi.processing.mockResolvedValue({});
     documentApi.remove.mockResolvedValue({});
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp('/documents');
     const user = userEvent.setup();
     await user.click(await screen.findByRole('link', { name: 'd1.pdf' }));
     const remove = await screen.findByRole('button', { name: /Delete/ });
     documentApi.list.mockReturnValue(new Promise(() => {})); // the refresh never answers
     await user.click(remove);
+    await answerConfirm(user, 'Delete');
     expect(await screen.findByRole('status', { name: 'Loading documents…' })).toBeInTheDocument();
     expect(screen.queryByText('d1.pdf')).not.toBeInTheDocument();
   });

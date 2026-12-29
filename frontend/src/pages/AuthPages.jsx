@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Alert } from "../components/Feedback";
+import { LogoMark } from "../components/Icon";
+import { PasswordInput } from "../components/PasswordInput";
 import { setPendingInvitationFromLink } from "../invitations/invitationToken";
 import { AuthDivider, GoogleSignInButton, useGoogleSignInAvailable } from "../components/GoogleSignIn";
 
@@ -35,16 +37,15 @@ function returnPath(location) {
     : null;
 }
 
-export function AuthCard({ title, children }) {
+export function AuthCard({ title, wide = false, children }) {
   return (
     <div className="auth-page">
-      <div className="auth-card">
+      <div className={`auth-card ${wide ? "max-w-[520px]" : ""}`}>
         <Link
           to="/"
-          className="auth-brand"
-          style={{ textDecoration: "none", color: "#2563eb",  fontSize: "18px", fontWeight:"600" }}
+          className="brand auth-brand"
         >
-          DocuMind
+          <LogoMark size={26} /> DocuMind
         </Link>
         {/* Audit FE-14: the page title is the page's only top-level heading */}
         <h1 className="auth-title">{title}</h1>
@@ -116,10 +117,8 @@ export function LoginPage() {
         <label className="field-label" htmlFor="login-password">
           Password
         </label>
-        <input
+        <PasswordInput
           id="login-password"
-          className="input"
-          type="password"
           autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}

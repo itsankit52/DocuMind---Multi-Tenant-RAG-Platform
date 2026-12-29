@@ -60,25 +60,25 @@ export function AuditLogPage() {
   return (
     <div className="page">
       <PageHeader title="Audit log" description="Changes made in this organization, newest first." />
-      <div className="card">
+      <div className="filter-bar">
         <label className="field-label" htmlFor="audit-action">Action</label>
-        <select id="audit-action" className="input role-select" value={action} onChange={e => setAction(e.target.value)}>
+        <select id="audit-action" className="input input-sm" value={action} onChange={e => setAction(e.target.value)}>
           <option value="">All actions</option>
           {actions.map(a => <option key={a} value={a}>{label(a)}</option>)}
         </select>
       </div>
       {error && <Alert error={error} onDismiss={() => setError(null)} />}
       {loading ? <div className="card"><SkeletonRows label="Loading audit log…" /></div> : entries.length === 0 ? (
-        <EmptyState title="No audit entries" icon="shieldCheck">Nothing has been recorded for this filter yet.</EmptyState>
+        <div className="card"><EmptyState title="No audit entries" icon="shieldCheck">Nothing has been recorded for this filter yet.</EmptyState></div>
       ) : (
-        <div className="card table-wrap">
-          <table className="table" aria-label="Audit log">
-            <thead><tr><th>When</th><th>Action</th><th>By</th><th className="hide-sm">Details</th></tr></thead>
+        <div className="table-wrap">
+          <table className="table table-stack" aria-label="Audit log">
+            <thead><tr><th scope="col">When</th><th scope="col">Action</th><th scope="col">By</th><th scope="col" className="hide-sm">Details</th></tr></thead>
             <tbody>
               {entries.map(e => (
                 <tr key={e.id}>
-                  <td>{formatDateTime(e.createdAt)}</td>
-                  <td>{label(e.action)}</td>
+                  <td className="muted">{formatDateTime(e.createdAt)}</td>
+                  <td className="cell-full font-medium">{label(e.action)}</td>
                   <td className="muted">{e.actor ? (e.actor.email || 'Former user') : 'System'}</td>
                   <td className="muted small hide-sm">{details(e.metadata)}</td>
                 </tr>
@@ -86,9 +86,11 @@ export function AuditLogPage() {
             </tbody>
           </table>
           {nextCursor && (
-            <button type="button" className="btn btn-secondary" onClick={loadMore} disabled={loadingMore}>
-              {loadingMore ? 'Loading…' : 'Load more'}
-            </button>
+            <div className="load-more">
+              <button type="button" className="btn btn-secondary btn-sm" onClick={loadMore} disabled={loadingMore}>
+                {loadingMore ? 'Loading…' : 'Load more'}
+              </button>
+            </div>
           )}
         </div>
       )}

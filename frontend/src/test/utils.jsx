@@ -1,6 +1,6 @@
-import { render } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import { AuthProvider } from '../context/AuthContext';
 import { AppRoutes } from '../App';
 import { ApiError } from '../api/client';
@@ -36,6 +36,13 @@ export function renderApp(route = '/') {
       </AuthProvider>
     </MemoryRouter>,
   );
+}
+
+/** Answers the open confirmation dialog, which must contain `text`. */
+export async function answerConfirm(user, button, text = /\S/) {
+  const dialog = await screen.findByRole('dialog');
+  expect(dialog).toHaveTextContent(text);
+  await user.click(within(dialog).getByRole('button', { name: button }));
 }
 
 export function deferred() {

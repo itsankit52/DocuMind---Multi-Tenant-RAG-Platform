@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { authApi } from '../api/endpoints';
 import { Alert } from '../components/Feedback';
+import { PasswordInput } from '../components/PasswordInput';
 import { AuthCard } from './AuthPages';
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -123,10 +124,10 @@ export function ResetPasswordPage() {
         <p className="muted">Choosing a new password signs you out on every device.</p>
         <form onSubmit={onSubmit} noValidate className="form">
           <label className="field-label" htmlFor="reset-password">New password</label>
-          <input id="reset-password" className="input" type="password" autoComplete="new-password"
+          <PasswordInput id="reset-password" autoComplete="new-password"
             value={form.password} onChange={set('password')} required />
           <label className="field-label" htmlFor="reset-confirm">Confirm new password</label>
-          <input id="reset-confirm" className="input" type="password" autoComplete="new-password"
+          <PasswordInput id="reset-confirm" autoComplete="new-password"
             value={form.confirm} onChange={set('confirm')} required />
           <Alert error={error} />
           <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>

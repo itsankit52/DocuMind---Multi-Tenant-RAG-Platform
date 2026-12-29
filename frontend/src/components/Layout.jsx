@@ -14,7 +14,7 @@ const NAV = [
   { section: 'Organization', items: [
     { to: '/settings/members', label: 'Members', icon: 'users', visible: canManageMembers },
     { to: '/settings/invitations', label: 'Invitations', icon: 'mail', visible: canManageMembers },
-    { to: '/settings/usage', label: 'Usage', icon: 'layoutDashboard', visible: canManageMembers },
+    { to: '/settings/usage', label: 'Usage', icon: 'barChart', visible: canManageMembers },
     { to: '/settings/audit', label: 'Audit log', icon: 'shieldCheck', visible: canManageMembers },
     { to: '/settings', label: 'Settings', icon: 'settings', end: true },
   ] },
@@ -243,6 +243,7 @@ export function Layout() {
             type="button"
             className="btn btn-icon"
             aria-label={phone || collapsed ? 'Open navigation' : 'Collapse navigation'}
+            title={phone || collapsed ? 'Open navigation' : 'Collapse navigation'}
             aria-expanded={phone ? drawerOpen : !collapsed}
             aria-controls="sidebar"
             onClick={toggleSidebar}

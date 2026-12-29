@@ -71,7 +71,7 @@ export function Alert({ error, message, tone = 'danger', onRetry, onDismiss }) {
       <span>{text}</span>
       <span className="alert-actions">
         {onRetry && <button type="button" className="btn btn-link" onClick={onRetry}>Retry</button>}
-        {onDismiss && <button type="button" className="btn btn-link" onClick={onDismiss} aria-label="Dismiss">×</button>}
+        {onDismiss && <button type="button" className="btn btn-icon" onClick={onDismiss} aria-label="Dismiss"><Icon name="x" size={14} /></button>}
       </span>
     </div>
   );

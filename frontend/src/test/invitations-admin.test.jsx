@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { toApiError } from '../api/client';
 import { invitationApi, organizationApi } from './apiMock';
-import { deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
+import { answerConfirm, deferred, mockSignedIn, renderApp, resetApiMocks } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
 
@@ -199,19 +199,19 @@ describe('Invitations panel (admin)', () => {
 
   it('revoke asks for confirmation, sends one request and refreshes the list', async () => {
     invitationApi.list.mockResolvedValueOnce(page([inv()])).mockResolvedValue(page([inv({ status: 'revoked' })]));
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
     const pending = deferred();
     invitationApi.revoke.mockReturnValue(pending.promise);
     await openMembers();
     const user = setupUser();
     const revoke = await panel().findByRole('button', { name: 'Revoke invitation to carol@example.com' });
     await user.click(revoke);
+    await answerConfirm(user, 'Cancel', 'Revoke the invitation for carol@example.com?');
     expect(invitationApi.revoke).not.toHaveBeenCalled();
     await user.click(revoke);
+    await answerConfirm(user, 'Revoke');
     expect(revoke).toBeDisabled();
     await user.click(revoke);
     expect(invitationApi.revoke).toHaveBeenCalledTimes(1);
-    expect(confirm).toHaveBeenCalledTimes(2);
     pending.resolve({ invitation: inv({ status: 'revoked' }) });
     expect(await panel().findByText('The invitation for carol@example.com was revoked.')).toBeInTheDocument();
     expect(await panel().findByText('Revoked', { selector: '.badge' })).toBeInTheDocument();

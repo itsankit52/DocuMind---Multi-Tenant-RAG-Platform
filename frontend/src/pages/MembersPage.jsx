@@ -15,6 +15,7 @@ import { organizationApi } from '../api/endpoints';
 import { ROLE_LABELS, ROLES, useAuth } from '../context/AuthContext';
 import { Alert, EmptyState, PageHeader, SkeletonRows } from '../components/Feedback';
 import { Icon } from '../components/Icon';
+import { useConfirm } from '../components/ConfirmDialog';
 import { initials } from '../components/Layout';
 import { Link } from 'react-router-dom';
 import { formatDateTime } from '../utils/format';
@@ -27,6 +28,7 @@ export function MembersPage() {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [savingId, setSavingId] = useState(null);
+  const [confirm, confirmDialog] = useConfirm();
   const active = useRef(true);
 
   const load = useCallback(async () => {
@@ -56,7 +58,9 @@ export function MembersPage() {
     if (role === member.role) return;
     const isSelf = member.id === user?.id;
     if (isSelf && member.role === 'admin'
-      && !window.confirm('You will lose admin access to this organization. Continue?')) return;
+      && !await confirm({
+        title: 'Change your own role?', message: 'You will lose admin access to this organization. Continue?', confirmLabel: 'Change role',
+      })) return;
 
     setSavingId(member.id);
     setNotice(null);
@@ -84,7 +88,7 @@ export function MembersPage() {
     const question = isSelf
       ? 'Remove yourself from this organization? You will lose access immediately.'
       : `Remove ${who} from this organization? They will lose access immediately.`;
-    if (!window.confirm(question)) return;
+    if (!await confirm({ title: 'Remove member?', message: question, confirmLabel: 'Remove' })) return;
 
     setSavingId(member.id);
     setNotice(null);
@@ -118,6 +122,7 @@ export function MembersPage() {
       />
       <p className="muted small">New people join through an invitation, which they accept with the invited email address.</p>
 
+      {confirmDialog}
       {notice && <Alert tone="success" message={notice} onDismiss={() => setNotice(null)} />}
       {error && <Alert error={error} onDismiss={() => setError(null)} />}
 
@@ -125,7 +130,7 @@ export function MembersPage() {
         <div className="card"><EmptyState icon="users" title="No members found" /></div>
       ) : (
         <div className="table-wrap">
-          <table className="table">
+          <table className="table table-stack">
             <caption className="visually-hidden">Organization members</caption>
             <thead>
               <tr>
@@ -142,13 +147,13 @@ export function MembersPage() {
                 const isSelf = m.id === user?.id;
                 return (
                   <tr key={m.id}>
-                    <td>
+                    <td className="cell-full">
                       <span className="inline-flex items-center gap-2.5">
                         <span className="avatar" aria-hidden="true">{initials(m.full_name || m.email)}</span>
                         <span className="font-medium">{m.full_name || '—'}{isSelf && <span className="muted small font-normal"> (you)</span>}</span>
                       </span>
                     </td>
-                    <td className="muted">{m.email}</td>
+                    <td className="muted cell-full">{m.email}</td>
                     <td>
                       <label className="visually-hidden" htmlFor={`role-${m.id}`}>Role for {m.email}</label>
                       <select id={`role-${m.id}`} className="input input-sm role-select" value={m.role}

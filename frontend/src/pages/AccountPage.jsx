@@ -11,6 +11,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { authApi } from '../api/endpoints';
 import { useAuth } from '../context/AuthContext';
 import { Alert } from '../components/Feedback';
+import { PasswordInput } from '../components/PasswordInput';
 import { GoogleLogo } from '../components/GoogleSignIn';
 import { AuthCard } from './AuthPages';
 import { formatDateTime } from '../utils/format';
@@ -62,13 +63,13 @@ function ChangePassword() {
       <p className="join-title">Change password</p>
       <p className="muted small">This signs you out on every other device.</p>
       <label className="field-label" htmlFor="change-current">Current password</label>
-      <input id="change-current" className="input" type="password" autoComplete="current-password"
+      <PasswordInput id="change-current" autoComplete="current-password"
         value={form.current} onChange={set('current')} />
       <label className="field-label" htmlFor="change-new">New password</label>
-      <input id="change-new" className="input" type="password" autoComplete="new-password"
+      <PasswordInput id="change-new" autoComplete="new-password"
         value={form.next} onChange={set('next')} />
       <label className="field-label" htmlFor="change-confirm">Confirm new password</label>
-      <input id="change-confirm" className="input" type="password" autoComplete="new-password"
+      <PasswordInput id="change-confirm" autoComplete="new-password"
         value={form.confirm} onChange={set('confirm')} />
       <Alert error={error} />
       <Alert tone="success" message={done ? 'Password changed. Every other session was signed out.' : null} />
@@ -140,7 +141,7 @@ export function AccountPage() {
   };
 
   return (
-    <AuthCard title="Account">
+    <AuthCard title="Account" wide>
       <p className="muted">Signed in as <strong>{user?.email}</strong></p>
       <Alert tone="success" message={notice} onDismiss={() => setNotice(null)} />
       <h3 className="join-title">Sign-in methods</h3>
@@ -157,7 +158,7 @@ export function AccountPage() {
           <p className="join-title">Link your Google account</p>
           <p className="muted small">Confirm your password. Then choose the Google account that uses {user?.email}.</p>
           <label className="field-label" htmlFor="link-password">Current password</label>
-          <input id="link-password" className="input" type="password" autoComplete="current-password"
+          <PasswordInput id="link-password" autoComplete="current-password"
             value={password} onChange={e => setPassword(e.target.value)} />
           <Alert error={error} />
           <button type="submit" className="btn btn-google btn-block" disabled={submitting}>

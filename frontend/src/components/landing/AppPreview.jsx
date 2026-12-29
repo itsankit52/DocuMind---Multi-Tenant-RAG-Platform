@@ -142,7 +142,7 @@ export function ChatScreen({ title, conversations, messages, height = 560 }) {
             <div className="composer-box">
               <textarea className="input composer-input" rows={1} disabled
                 placeholder="Ask a question about your documents…" />
-              <div className="composer-actions"><span className="btn btn-primary">Send</span></div>
+              <div className="composer-actions"><span className="btn btn-primary btn-sm">Send</span></div>
             </div>
           </div>
         </div>

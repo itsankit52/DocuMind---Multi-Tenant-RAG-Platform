@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useId, useRef } from 'react';
+import { Icon } from './Icon';
 
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -63,7 +64,7 @@ export function Modal({ title, onClose, children, closeDisabled = false }) {
       <div ref={dialogRef} className="modal" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1}>
         <header className="modal-header">
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose} disabled={closeDisabled}>×</button>
+          <button type="button" className="btn btn-icon" aria-label="Close" onClick={onClose} disabled={closeDisabled}><Icon name="x" size={18} /></button>
         </header>
         <div className="modal-body">{children}</div>
       </div>

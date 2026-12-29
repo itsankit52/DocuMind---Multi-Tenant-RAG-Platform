@@ -13,6 +13,7 @@ import { ACCEPTED_UPLOAD_EXTENSIONS, MAX_UPLOAD_MB, checkUploadFile, formatBytes
 import { Alert } from './Feedback';
 import { Icon } from './Icon';
 import { Modal } from './Modal';
+import { useConfirm } from './ConfirmDialog';
 
 /** Upload dialog: choose one PDF/DOCX file, upload with progress. Validation mirrors the backend. */
 export function UploadDialog({ onUpload, onUploaded, onClose }) {
@@ -20,6 +21,7 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
   const [file, setFile] = useState(null);
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
+  const [dragging, setDragging] = useState(false);
   const controllerRef = useRef(null);
   const uploading = progress !== null;
 
@@ -50,10 +52,12 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
   // browser tab, leaving the app). Only the first file is used, like the file picker.
   const onDragOver = (e) => {
     e.preventDefault();
+    if (!uploading) setDragging(true);
     if (e.dataTransfer) e.dataTransfer.dropEffect = uploading ? 'none' : 'copy';
   };
   const onDrop = (e) => {
     e.preventDefault();
+    setDragging(false);
     if (uploading) return;
     const f = e.dataTransfer?.files?.[0];
     if (f) choose(f);
@@ -89,7 +93,8 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
         {/* input first so its focus ring can be drawn on the visible label (input:focus-visible + .dropzone) */}
         <input ref={inputRef} id="upload-input" type="file" accept={ACCEPTED_UPLOAD_EXTENSIONS}
           onChange={onChoose} disabled={uploading} className="visually-hidden" />
-        <label className="dropzone" htmlFor="upload-input" onDragOver={onDragOver} onDrop={onDrop}>
+        <label className={`dropzone ${dragging ? 'dragging' : ''}`} htmlFor="upload-input"
+          onDragOver={onDragOver} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
           <Icon name="upload" size={20} />
           <strong>Upload a document (PDF or DOCX)</strong>
           <span>Up to {MAX_UPLOAD_MB} MB · drop a file here or click to choose</span>
@@ -102,8 +107,11 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
           </div>
         )}
         {uploading && (
-          <div className="progress" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
-            <div className="progress-bar" style={{ width: `${progress}%` }} />
+          <div className="mt-3 flex items-center gap-3">
+            <div className="progress" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+              <div className="progress-bar" style={{ width: `${progress}%` }} />
+            </div>
+            <span className="muted small w-9 text-right tabular-nums" aria-hidden="true">{progress}%</span>
           </div>
         )}
         <Alert error={error} />
@@ -124,6 +132,7 @@ export function UploadDialog({ onUpload, onUploaded, onClose }) {
  */
 export function DocumentActions({ doc, writable, actions, onError, onStartRename, onDeleted, showView = true }) {
   const [busy, setBusy] = useState(null);
+  const [confirm, confirmDialog] = useConfirm();
   const name = doc.filename || doc.original_name;
   const run = async (label, fn) => {
     setBusy(label);
@@ -131,8 +140,8 @@ export function DocumentActions({ doc, writable, actions, onError, onStartRename
     try { await fn(); } catch (err) { onError(err); setBusy(null); return; }
     setBusy(null);
   };
-  const onDelete = () => {
-    if (!window.confirm(`Delete "${doc.original_name || doc.filename}"? This cannot be undone.`)) return;
+  const onDelete = async () => {
+    if (!await confirm(deleteQuestion(doc))) return;
     run('delete', async () => { await actions.remove(doc.id); onDeleted?.(); });
   };
 
@@ -165,9 +174,15 @@ export function DocumentActions({ doc, writable, actions, onError, onStartRename
           {busy === 'delete' ? <span className="spinner" aria-hidden="true" /> : <Icon name="trash" />}
         </button>
       )}
+      {confirmDialog}
     </span>
   );
 }
+
+/** The question asked before a document is deleted (list and details page). */
+export const deleteQuestion = doc => ({
+  title: 'Delete document?', message: `Delete "${doc.original_name || doc.filename}"? This cannot be undone.`, confirmLabel: 'Delete',
+});
 
 /** Inline rename form shared by the table row and the details page. */
 export function RenameForm({ doc, onRename, onDone, onError }) {

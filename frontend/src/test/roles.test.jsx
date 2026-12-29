@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { toApiError } from '../api/client';
 import { authApi, conversationApi, documentApi, organizationApi } from './apiMock';
-import { mockSignedIn, ORG_A, renderApp, resetApiMocks, USER } from './utils';
+import { answerConfirm, mockSignedIn, ORG_A, renderApp, resetApiMocks, USER } from './utils';
 
 vi.mock('../api/endpoints', () => import('./apiMock'));
 
@@ -96,9 +96,10 @@ describe('Role-aware actions', () => {
     mockSignedIn({ role: 'member' });
     documentApi.list.mockResolvedValue({ documents: [doc], pagination: { totalCount: 1 } });
     documentApi.remove.mockRejectedValue(toApiError(403, 'raw'));
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp('/documents');
-    await userEvent.setup().click(await screen.findByRole('button', { name: 'Delete policy.pdf' }));
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Delete policy.pdf' }));
+    await answerConfirm(user, 'Delete');
     expect(await screen.findByRole('alert')).toHaveTextContent('You do not have permission');
     expect(screen.getByText('policy.pdf')).toBeInTheDocument();
   });
@@ -146,12 +147,12 @@ describe('Members page (admin)', () => {
     const twoAdmins = MEMBERS.map(m => (m.id === 'u2' ? { ...m, role: 'admin' } : m));
     organizationApi.listMembers.mockResolvedValue({ members: twoAdmins });
     organizationApi.saveMember.mockResolvedValue({ membership: {} });
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     renderApp('/settings/members');
     const self = await screen.findByLabelText(`Role for ${USER.email}`);
     authApi.me.mockResolvedValue({ user: USER, organizations: [{ ...ORG_A, role: 'member' }] });
-    await userEvent.setup().selectOptions(self, 'member');
-    expect(confirm).toHaveBeenCalled();
+    const user = userEvent.setup();
+    await user.selectOptions(self, 'member');
+    await answerConfirm(user, 'Change role', 'You will lose admin access');
     expect(await screen.findByRole('heading', { name: 'Not available' })).toBeInTheDocument();
     expect(nav().queryByRole('link', { name: 'Members' })).not.toBeInTheDocument();
     expect(screen.getAllByTestId('role-badge')[0]).toHaveTextContent('Member');

@@ -338,37 +338,38 @@ function Composer({ organizationId, onSend, onStop, streaming, disabled }) {
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <div className="composer-box">
-      <label htmlFor="composer-input" className="visually-hidden">Ask a question</label>
-      <textarea
-        id="composer-input"
-        className="input composer-input"
-        rows={1}
-        placeholder="Ask a question about your documents…"
-        value={text}
-        onChange={e => setText(e.target.value)}
-        onKeyDown={onKeyDown}
-        disabled={disabled}
-        aria-invalid={tooLong}
-      />
-      <div className="composer-actions">
-        {readyDocs.length > 1 && (
-          <label className="small composer-scope">
-            <span className="visually-hidden">Ask about</span>
-            <select className="input input-sm" aria-label="Ask about" value={scopeValid ? scope : ''} onChange={e => setScope(e.target.value)} disabled={disabled}>
-              <option value="">All documents</option>
-              {readyDocs.map(d => <option key={d.id} value={d.id}>{d.filename || d.original_name}</option>)}
-            </select>
-          </label>
-        )}
-        {tooLong && <span className="small text-danger">{text.length}/{MAX_QUESTION_LENGTH}</span>}
-        {streaming ? (
-          <button type="button" className="btn btn-secondary" onClick={onStop}><Icon name="square" size={13} /> Stop generating</button>
-        ) : (
-          <button type="submit" className="btn btn-primary" disabled={blocked}>
-            {sending ? 'Sending…' : 'Send'}
-          </button>
-        )}
-      </div>
+        <label htmlFor="composer-input" className="visually-hidden">Ask a question</label>
+        <textarea
+          id="composer-input"
+          className="input composer-input"
+          rows={1}
+          placeholder="Ask a question about your documents…"
+          value={text}
+          onChange={e => setText(e.target.value)}
+          onKeyDown={onKeyDown}
+          disabled={disabled}
+          aria-invalid={tooLong}
+        />
+        <div className="composer-actions">
+          {readyDocs.length > 1 && (
+            <label className={`composer-scope ${scope && scopeValid ? 'scoped' : ''}`}>
+              <span className="visually-hidden">Ask about</span>
+              <Icon name="fileText" size={14} />
+              <select className="input input-sm" aria-label="Ask about" value={scopeValid ? scope : ''} onChange={e => setScope(e.target.value)} disabled={disabled}>
+                <option value="">All documents</option>
+                {readyDocs.map(d => <option key={d.id} value={d.id}>{d.filename || d.original_name}</option>)}
+              </select>
+            </label>
+          )}
+          {tooLong && <span className="small text-danger" role="status">{text.length}/{MAX_QUESTION_LENGTH}</span>}
+          {streaming ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onStop}><Icon name="square" size={13} /> Stop generating</button>
+          ) : (
+            <button type="submit" className="btn btn-primary btn-sm" disabled={blocked}>
+              {sending ? 'Sending…' : 'Send'}
+            </button>
+          )}
+        </div>
       </div>
     </form>
   );

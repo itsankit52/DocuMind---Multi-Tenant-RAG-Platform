@@ -16,6 +16,8 @@
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
     "axios": "^1.20.0",
+    "mdast-util-gfm-table": "^2.0.1",
+    "micromark-extension-gfm-table": "^2.1.2",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-markdown": "^10.1.0",

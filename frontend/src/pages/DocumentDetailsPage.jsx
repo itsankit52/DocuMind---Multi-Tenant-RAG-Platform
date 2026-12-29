@@ -11,7 +11,8 @@ import { canWrite, useAuth } from '../context/AuthContext';
 import { downloadDocument, MAX_POLL_ERRORS, MAX_POLL_INTERVAL_MS, POLL_INTERVAL_MS } from '../hooks/useDocuments';
 import { Alert, EmptyState, PageHeader, SkeletonRows, StatusBadge } from '../components/Feedback';
 import { Icon } from '../components/Icon';
-import { RenameForm, useUploaderNames } from '../components/DocumentParts';
+import { deleteQuestion, RenameForm, useUploaderNames } from '../components/DocumentParts';
+import { useConfirm } from '../components/ConfirmDialog';
 import { fileTypeLabel, formatBytes, formatDateTime, isDocumentPending } from '../utils/format';
 import { dropLists } from '../utils/listCache';
 
@@ -32,6 +33,7 @@ export function DocumentDetailsPage() {
   const [actionError, setActionError] = useState(null);
   const [busy, setBusy] = useState(null);
   const [editing, setEditing] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
   const alive = useRef(true);
   const pollErrors = useRef(0);
   const [pollTick, setPollTick] = useState(0);
@@ -121,8 +123,8 @@ export function DocumentDetailsPage() {
 
   const name = doc.filename || doc.original_name;
   const job = processing?.job;
-  const onDelete = () => {
-    if (!window.confirm(`Delete "${doc.original_name || doc.filename}"? This cannot be undone.`)) return;
+  const onDelete = async () => {
+    if (!await confirm(deleteQuestion(doc))) return;
     run('delete', async () => { await documentApi.remove(doc.id); dropLists('documents'); navigate('/documents', { replace: true }); });
   };
 
@@ -164,6 +166,7 @@ export function DocumentDetailsPage() {
         />
       )}
 
+      {confirmDialog}
       {actionError && <Alert error={actionError} onDismiss={() => setActionError(null)} />}
       {pollStopped && isDocumentPending(doc.status) && (
         <Alert message="The processing status could not be refreshed. It is not updating right now." onRetry={resumePolling} />
