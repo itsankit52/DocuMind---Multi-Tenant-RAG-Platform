@@ -1,0 +1,870 @@
+{
+  "createdAt": "2026-12-30T15:34:58.235Z",
+  "mode": "live",
+  "settings": {
+    "embedding": "@cf/baai/bge-base-en-v1.5#cls",
+    "llm": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "topK": 5,
+    "scoreThreshold": 0,
+    "chunkSize": 1000,
+    "chunkOverlap": 150,
+    "chunks": 25
+  },
+  "search": {
+    "all": {
+      "questions": 33,
+      "recallAt1": 0.759,
+      "recallAtK": 0.909,
+      "recallAt20": 1,
+      "mrr": 0.78
+    },
+    "direct": {
+      "questions": 16,
+      "recallAt1": 0.938,
+      "recallAtK": 1,
+      "recallAt20": 1,
+      "mrr": 0.958
+    },
+    "identifier": {
+      "questions": 7,
+      "recallAt1": 0.714,
+      "recallAtK": 1,
+      "recallAt20": 1,
+      "mrr": 0.821
+    },
+    "followup": {
+      "questions": 6,
+      "recallAt1": 0.333,
+      "recallAtK": 0.5,
+      "recallAt20": 1,
+      "mrr": 0.441
+    },
+    "multi": {
+      "questions": 4,
+      "recallAt1": null,
+      "recallAtK": 1,
+      "recallAt20": 1,
+      "mrr": 0.5
+    },
+    "followupWrittenInFull": {
+      "questions": 6,
+      "recallAt1": 1,
+      "recallAtK": 1,
+      "recallAt20": 1,
+      "mrr": 1
+    }
+  },
+  "thresholds": [
+    {
+      "threshold": 0.4,
+      "answerableKept": 1,
+      "unanswerableEmpty": 0,
+      "chunksPerQuestion": 5
+    },
+    {
+      "threshold": 0.44,
+      "answerableKept": 1,
+      "unanswerableEmpty": 0,
+      "chunksPerQuestion": 4.8
+    },
+    {
+      "threshold": 0.48,
+      "answerableKept": 1,
+      "unanswerableEmpty": 0.286,
+      "chunksPerQuestion": 4.5
+    },
+    {
+      "threshold": 0.52,
+      "answerableKept": 0.967,
+      "unanswerableEmpty": 0.286,
+      "chunksPerQuestion": 3.7
+    },
+    {
+      "threshold": 0.56,
+      "answerableKept": 0.9,
+      "unanswerableEmpty": 0.286,
+      "chunksPerQuestion": 2.7
+    },
+    {
+      "threshold": 0.6,
+      "answerableKept": 0.833,
+      "unanswerableEmpty": 0.286,
+      "chunksPerQuestion": 1.8
+    },
+    {
+      "threshold": 0.64,
+      "answerableKept": 0.667,
+      "unanswerableEmpty": 0.286,
+      "chunksPerQuestion": 1.4
+    },
+    {
+      "threshold": 0.68,
+      "answerableKept": 0.3,
+      "unanswerableEmpty": 0.714,
+      "chunksPerQuestion": 0.6
+    },
+    {
+      "threshold": 0.72,
+      "answerableKept": 0.133,
+      "unanswerableEmpty": 1,
+      "chunksPerQuestion": 0.1
+    },
+    {
+      "threshold": 0.76,
+      "answerableKept": 0.1,
+      "unanswerableEmpty": 1,
+      "chunksPerQuestion": 0.1
+    },
+    {
+      "threshold": 0.8,
+      "answerableKept": 0.033,
+      "unanswerableEmpty": 1,
+      "chunksPerQuestion": 0
+    }
+  ],
+  "answers": {
+    "correct": 0.879,
+    "byType": {
+      "direct": 1,
+      "identifier": 1,
+      "followup": 0.333,
+      "multi": 1
+    },
+    "wronglyDeclined": 0.121,
+    "unanswerableDeclined": 1,
+    "unanswerableExactSentence": 1
+  },
+  "usage": {
+    "llmCalls": 40,
+    "promptTokens": 39359,
+    "completionTokens": 683
+  },
+  "rows": [
+    {
+      "type": "direct",
+      "q": "Who is the incident response lead?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.5574,
+      "topScore": 0.5574,
+      "scoresTopK": [
+        0.5574,
+        0.532,
+        0.5253,
+        0.5232,
+        0.5172
+      ],
+      "answer": "Priya Raman",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "How many days of annual leave do full-time staff get?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.7641,
+      "topScore": 0.7641,
+      "scoresTopK": [
+        0.7641,
+        0.5966,
+        0.5944,
+        0.5895,
+        0.5725
+      ],
+      "answer": "Twenty-four working days per calendar year.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "When does the quarterly review meeting take place?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6303,
+      "topScore": 0.6303,
+      "scoresTopK": [
+        0.6303,
+        0.5378,
+        0.5041,
+        0.5032,
+        0.4971
+      ],
+      "answer": "The quarterly review meeting takes place in the first week of every quarter.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "How many days per week is remote work allowed?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6195,
+      "topScore": 0.6195,
+      "scoresTopK": [
+        0.6195,
+        0.5793,
+        0.5718,
+        0.5625,
+        0.5293
+      ],
+      "answer": "Remote work is allowed up to three days per week with manager approval.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "What is the backup retention period?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.8027,
+      "topScore": 0.8027,
+      "scoresTopK": [
+        0.8027,
+        0.5883,
+        0.5836,
+        0.5497,
+        0.549
+      ],
+      "answer": "The backup retention period is ninety days for production databases.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "How often must service account passwords be rotated?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.7122,
+      "topScore": 0.7122,
+      "scoresTopK": [
+        0.7122,
+        0.5563,
+        0.5501,
+        0.5499,
+        0.5459
+      ],
+      "answer": "Every one hundred and eighty days.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "After how many minutes must laptops lock?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.7566,
+      "topScore": 0.7566,
+      "scoresTopK": [
+        0.7566,
+        0.592,
+        0.5652,
+        0.522,
+        0.5189
+      ],
+      "answer": "5 minutes",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "How often are administrator access reviews done?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6626,
+      "topScore": 0.6626,
+      "scoresTopK": [
+        0.6626,
+        0.5636,
+        0.5546,
+        0.518,
+        0.5125
+      ],
+      "answer": "Administrator access reviews happen every six months.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "What is the approved budget for the Kestrel project?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.7769,
+      "topScore": 0.7769,
+      "scoresTopK": [
+        0.7769,
+        0.5991,
+        0.4998,
+        0.4912,
+        0.4828
+      ],
+      "answer": "The approved budget for the Kestrel project is 4.2 million dollars.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "In which city is the Orion data center located?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6292,
+      "topScore": 0.6292,
+      "scoresTopK": [
+        0.6292,
+        0.4623,
+        0.4568,
+        0.4513,
+        0.4463
+      ],
+      "answer": "The Orion data center is located in the city of Pune.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "When is the Falcon migration scheduled to finish?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6676,
+      "topScore": 0.6676,
+      "scoresTopK": [
+        0.6676,
+        0.5675,
+        0.5492,
+        0.5326,
+        0.5289
+      ],
+      "answer": "The Falcon migration is scheduled to finish in the second quarter.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "Which team owns the Heron analytics platform?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6591,
+      "topScore": 0.6591,
+      "scoresTopK": [
+        0.6591,
+        0.5413,
+        0.529,
+        0.5061,
+        0.4692
+      ],
+      "answer": "The data engineering team owns the Heron analytics platform.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "I lost my door pass, what does a new one cost?",
+      "needed": 1,
+      "rank": 3,
+      "lowestNeededScore": 0.4995,
+      "topScore": 0.5328,
+      "scoresTopK": [
+        0.5328,
+        0.5124,
+        0.4995,
+        0.4953,
+        0.4906
+      ],
+      "answer": "A new door pass (access card) costs 12 euros.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "Where do we gather when there is a fire alarm?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6457,
+      "topScore": 0.6457,
+      "scoresTopK": [
+        0.6457,
+        0.499,
+        0.4828,
+        0.4657,
+        0.4519
+      ],
+      "answer": "The assembly point is the car park behind the north entrance.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "Who leads the committee overseeing the billing replacement?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.5919,
+      "topScore": 0.5919,
+      "scoresTopK": [
+        0.5919,
+        0.5334,
+        0.5227,
+        0.5087,
+        0.5032
+      ],
+      "answer": "Marta Lindqvist chairs the steering group overseeing the Helios project, which replaces the billing platform.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "direct",
+      "q": "How much does keeping the old mainframe running cost each month?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6623,
+      "topScore": 0.6623,
+      "scoresTopK": [
+        0.6623,
+        0.5648,
+        0.5369,
+        0.5313,
+        0.5172
+      ],
+      "answer": "48,000 euros per month.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "What is the liability cap in VA-2045?",
+      "needed": 1,
+      "rank": 4,
+      "lowestNeededScore": 0.6079,
+      "topScore": 0.6566,
+      "scoresTopK": [
+        0.6566,
+        0.6287,
+        0.6225,
+        0.6079,
+        0.6042
+      ],
+      "answer": "The total liability of the supplier under VA-2045 is capped at 320,000 euros in any contract year.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "How much notice is needed to terminate VA-2042?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6481,
+      "topScore": 0.6481,
+      "scoresTopK": [
+        0.6481,
+        0.6418,
+        0.6168,
+        0.6163,
+        0.6076
+      ],
+      "answer": "Ninety days of written notice is needed to terminate VA-2042.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "Where does arbitration take place under agreement VA-2047?",
+      "needed": 1,
+      "rank": 2,
+      "lowestNeededScore": 0.7057,
+      "topScore": 0.714,
+      "scoresTopK": [
+        0.714,
+        0.7057,
+        0.7001,
+        0.694,
+        0.6759
+      ],
+      "answer": "Oslo.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "When does the Galdera Print agreement renew?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6717,
+      "topScore": 0.6717,
+      "scoresTopK": [
+        0.6717,
+        0.5875,
+        0.5847,
+        0.5694,
+        0.5673
+      ],
+      "answer": "The Galdera Print agreement (VA-2046) renews automatically on the first of July unless notice has been given.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "How do I fix GX-4017?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.707,
+      "topScore": 0.707,
+      "scoresTopK": [
+        0.707,
+        0.6901,
+        0.6887,
+        0.6868,
+        0.6611
+      ],
+      "answer": "To fix GX-4017, split the batch or raise the route limit, as the cause is a payload larger than six megabytes. Before escalating, confirm the gateway clock is correct, the operator account is active, and no maintenance window is open. If the error returns within one hour, escalate it to the integration team.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "What causes error GX-4071?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.694,
+      "topScore": 0.694,
+      "scoresTopK": [
+        0.694,
+        0.6847,
+        0.6707,
+        0.6639,
+        0.6605
+      ],
+      "answer": "The producer uses a retired schema version.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "identifier",
+      "q": "Which team handles GX-4012 if it keeps coming back?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6968,
+      "topScore": 0.6968,
+      "scoresTopK": [
+        0.6968,
+        0.694,
+        0.6579,
+        0.6425,
+        0.6406
+      ],
+      "answer": "The network team handles GX-4012 if it keeps coming back.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "followup",
+      "q": "How much has it spent so far?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.5946,
+      "topScore": 0.5946,
+      "scoresTopK": [
+        0.5946,
+        0.5128,
+        0.5082,
+        0.5075,
+        0.4742
+      ],
+      "standaloneRank": 1,
+      "answer": "2.7 million euros by the end of the third quarter.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "followup",
+      "q": "And for Germany?",
+      "needed": 1,
+      "rank": 1,
+      "lowestNeededScore": 0.6035,
+      "topScore": 0.6035,
+      "scoresTopK": [
+        0.6035,
+        0.5346,
+        0.4832,
+        0.4737,
+        0.4696
+      ],
+      "standaloneRank": 1,
+      "answer": "The maximum hotel rate in Germany is 140 euros per night, including taxes.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "followup",
+      "q": "What is the notice period?",
+      "needed": 1,
+      "rank": 15,
+      "lowestNeededScore": 0.508,
+      "topScore": 0.6196,
+      "scoresTopK": [
+        0.6196,
+        0.562,
+        0.5612,
+        0.556,
+        0.5484
+      ],
+      "standaloneRank": 1,
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "correct": false
+    },
+    {
+      "type": "followup",
+      "q": "Who should I escalate it to?",
+      "needed": 1,
+      "rank": 3,
+      "lowestNeededScore": 0.559,
+      "topScore": 0.5667,
+      "scoresTopK": [
+        0.5667,
+        0.5648,
+        0.559,
+        0.5476,
+        0.5368
+      ],
+      "standaloneRank": 1,
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "correct": false
+    },
+    {
+      "type": "followup",
+      "q": "What happens if that is late?",
+      "needed": 1,
+      "rank": 13,
+      "lowestNeededScore": 0.4751,
+      "topScore": 0.5632,
+      "scoresTopK": [
+        0.5632,
+        0.5583,
+        0.5558,
+        0.5475,
+        0.5412
+      ],
+      "standaloneRank": 1,
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "correct": false
+    },
+    {
+      "type": "followup",
+      "q": "What is their liability limited to?",
+      "needed": 1,
+      "rank": 6,
+      "lowestNeededScore": 0.5229,
+      "topScore": 0.5724,
+      "scoresTopK": [
+        0.5724,
+        0.5658,
+        0.565,
+        0.5577,
+        0.5375
+      ],
+      "standaloneRank": 1,
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "correct": false
+    },
+    {
+      "type": "multi",
+      "q": "Compare the daily meal allowance in Germany and Japan.",
+      "needed": 2,
+      "rank": 2,
+      "lowestNeededScore": 0.6699,
+      "topScore": 0.6994,
+      "scoresTopK": [
+        0.6994,
+        0.6699,
+        0.4907,
+        0.4847,
+        0.4828
+      ],
+      "answer": "The daily meal allowance in Germany is 28 euros, while in Japan it is 45 euros.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "multi",
+      "q": "What are the notice periods for Delmont Catering and Ironbridge Legal?",
+      "needed": 2,
+      "rank": 2,
+      "lowestNeededScore": 0.6602,
+      "topScore": 0.6886,
+      "scoresTopK": [
+        0.6886,
+        0.6602,
+        0.6056,
+        0.5936,
+        0.5923
+      ],
+      "answer": "The notice period for Delmont Catering is 30 days, and the notice period for Ironbridge Legal is 20 days.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "multi",
+      "q": "What are the approved budgets of the Kestrel project and the Helios project?",
+      "needed": 2,
+      "rank": 2,
+      "lowestNeededScore": 0.6716,
+      "topScore": 0.7447,
+      "scoresTopK": [
+        0.7447,
+        0.6716,
+        0.6192,
+        0.559,
+        0.4806
+      ],
+      "answer": "The approved budget for the Kestrel project is 4.2 million dollars. The approved ceiling for the Helios project is 3.9 million euros.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "multi",
+      "q": "What is the difference between errors GX-4021 and GX-4022?",
+      "needed": 2,
+      "rank": 2,
+      "lowestNeededScore": 0.6786,
+      "topScore": 0.6869,
+      "scoresTopK": [
+        0.6869,
+        0.6786,
+        0.6636,
+        0.6583,
+        0.655
+      ],
+      "answer": "Error GX-4021 is a \"queue saturated\" error, caused by the consumer group stopping reading, and is resolved by restarting the consumer group. Error GX-4022 is a \"queue missing\" error, caused by the queue being deleted or never declared, and is resolved by running the topology job again.",
+      "noAnswer": false,
+      "correct": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "What is the liability cap in VA-2051?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.6491,
+      "scoresTopK": [
+        0.6491,
+        0.6272,
+        0.614,
+        0.5998,
+        0.5926
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "What does error GX-4099 mean?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.6832,
+      "scoresTopK": [
+        0.6832,
+        0.6719,
+        0.6705,
+        0.6678,
+        0.6522
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "What is the daily meal allowance for employees in Brazil?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.6473,
+      "scoresTopK": [
+        0.6473,
+        0.6397,
+        0.5313,
+        0.5015,
+        0.4935
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "How many days of parental leave do employees get?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.6482,
+      "scoresTopK": [
+        0.6482,
+        0.5804,
+        0.5648,
+        0.5413,
+        0.5352
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "What is the phone number of the reception desk?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.7102,
+      "scoresTopK": [
+        0.7102,
+        0.6198,
+        0.5009,
+        0.481,
+        0.4806
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "What is the boiling point of ethanol?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.4501,
+      "scoresTopK": [
+        0.4501,
+        0.4459,
+        0.4451,
+        0.4372,
+        0.4365
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    },
+    {
+      "type": "unanswerable",
+      "q": "What is the salary of Marta Lindqvist?",
+      "needed": 0,
+      "rank": null,
+      "lowestNeededScore": null,
+      "topScore": 0.4635,
+      "scoresTopK": [
+        0.4635,
+        0.4384,
+        0.4312,
+        0.4312,
+        0.4262
+      ],
+      "answer": "The provided documents do not contain enough information to answer this question.",
+      "noAnswer": true,
+      "declined": true
+    }
+  ]
+}
