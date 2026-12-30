@@ -79,14 +79,16 @@ describe('3.6 overall deadline for non-streaming generation', () => {
     });
     try {
       env.CLOUDFLARE_LLM_SYNC_DEADLINE_MS = 700;
+      // Fixed jitter: with random delays the five retries sometimes all finished before the deadline
+      jest.spyOn(Math, 'random').mockReturnValue(0.9);
       const llm = new CloudflareLLMProvider({ clientConfig: {
         baseUrl: srv.baseUrl, accountId: ACCOUNT, apiToken: 't', maxRetries: 5, retryBaseDelayMs: 400, retryMaxDelayMs: 400, timeoutMs: 60000,
       } });
       const t0 = Date.now();
       await expect(llm.generateAnswer({ userQuestion: 'q', contextText: 'c' })).rejects.toThrow(/abort/i);
       const ms = Date.now() - t0;
-      expect(ms).toBeLessThan(1500); // 5 retries × up to 400 ms backoff would otherwise run longer
-    } finally { await srv.close(); }
+      expect(ms).toBeLessThan(1500); // 5 retries × 360 ms backoff would otherwise run longer
+    } finally { jest.restoreAllMocks(); await srv.close(); }
   });
 
   test('a hung provider is cut off at the deadline (per-attempt timeout is 60 s)', async () => {

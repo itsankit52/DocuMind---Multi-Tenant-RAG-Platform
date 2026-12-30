@@ -115,6 +115,7 @@ describe('minioService.downloadObject with real storage', () => {
   let cuts; // bytes to let through per connection before cutting it
   let connections;
   let savedClient;
+  const openSockets = new Set();
 
   beforeAll(async () => {
     await minioService.ensureBucketExists();
@@ -122,6 +123,8 @@ describe('minioService.downloadObject with real storage', () => {
     const region = await minioService.client.getBucketRegionAsync(env.MINIO_BUCKET);
     proxy = net.createServer((socket) => {
       connections += 1;
+      openSockets.add(socket);
+      socket.on('close', () => openSockets.delete(socket));
       let left = cuts.length ? cuts.shift() : Infinity;
       const upstream = net.connect(env.MINIO_PORT, env.MINIO_ENDPOINT);
       const close = () => { socket.destroy(); upstream.destroy(); };
@@ -142,6 +145,8 @@ describe('minioService.downloadObject with real storage', () => {
   afterAll(async () => {
     if (savedClient) minioService.client = savedClient;
     await minioService.deleteObject(key);
+    // proxy.close() waits for kept-alive connections, longer than the hook's time limit
+    for (const socket of openSockets) socket.destroy();
     await new Promise((resolve) => { proxy.close(resolve); });
   });
   beforeEach(() => { connections = 0; cuts = []; });

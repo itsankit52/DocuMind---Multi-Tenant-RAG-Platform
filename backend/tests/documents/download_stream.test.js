@@ -31,8 +31,11 @@ const auth = (r) => r.set('Authorization', `Bearer ${org.users.admin.token}`).se
 
 test('a storage error before any byte: 500 JSON error', async () => {
   const source = new PassThrough();
-  jest.spyOn(documentService, 'downloadDocument').mockResolvedValue({ stream: source, doc });
-  setTimeout(() => source.destroy(new Error('storage unavailable')), 20);
+  // The clock starts when the route has asked for the file, not before the request is sent
+  jest.spyOn(documentService, 'downloadDocument').mockImplementation(async () => {
+    setTimeout(() => source.destroy(new Error('storage unavailable')), 20);
+    return { stream: source, doc };
+  });
   const res = await auth(supertest(app).get(url));
   expect(res.status).toBe(500);
   expect(res.body.message).toBe('Failed to stream file.');
