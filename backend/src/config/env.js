@@ -140,6 +140,11 @@ const envSchema = zod.object({
   RAG_SCORE_THRESHOLD: numVar('0.0'),
   RAG_MAX_CONTEXT_CHARS: numVar('15000'),
   RAG_MAX_QUESTION_LENGTH: numVar('1000'),
+  // Follow-up questions are written out in full before the search (src/rag/question-rewriter.js).
+  // One short LLM call per question after the first in a conversation; past the timeout the
+  // original question is used.
+  RAG_REWRITE_FOLLOWUPS: blankAsUnset(zod.enum(['true', 'false']).default('true').transform(v => v === 'true')),
+  RAG_REWRITE_TIMEOUT_MS: intVar('4000', 100, 30000),
   // Redis cache for question embeddings (seconds); 0 disables it
   RAG_EMBEDDING_CACHE_TTL_SECONDS: numVar('3600'),
   // Conversation / Chat Configuration

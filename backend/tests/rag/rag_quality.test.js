@@ -16,6 +16,7 @@ const { pool } = require('../../src/db');
 const env = require('../../src/config/env');
 const retrievalService = require('../../src/rag/retrieval.service');
 const ragService = require('../../src/rag/rag.service');
+const { rewriteFollowup } = require('../../src/rag/question-rewriter');
 const chatService = require('../../src/conversations/chat.service');
 const llmService = require('../../src/llm/llm.service');
 const embeddingService = require('../../src/embeddings/embedding.service');
@@ -30,7 +31,7 @@ const ANSWERS = process.env.RAG_QUALITY_ANSWERS === '1';
 const K = env.RAG_TOP_K || 5;
 const DEEP_K = 20; // what a reranker would get to choose from
 const CONCURRENCY = 4;
-const TYPES = ['direct', 'identifier', 'followup', 'multi'];
+const TYPES = ['direct', 'identifier', 'followup', 'newtopic', 'multi'];
 // A refusal in other words. The app only recognises its fixed sentence (ragService.isNoAnswer).
 const DECLINED_RE = /\b(do(es)? not|don't|doesn't|did not|is not|isn't|are not|no)\b[^.]{0,80}\b(contain|mention|provide|specif|include|state|list|information|cover|describe|found)/i;
 
@@ -124,7 +125,14 @@ beforeAll(async () => {
   const search = (question) => retrievalService.retrieveContext({ organizationId: orgId, question, topK: DEEP_K });
   const rows = await mapLimit(questions, CONCURRENCY, async (item) => {
     const evidence = item.evidence || [];
-    const chunks = await search(item.q);
+    const history = (item.history || []).flatMap(([q, a], i) => [
+      { id: `q${i}`, role: 'user', content: q },
+      { id: `a${i}`, role: 'assistant', content: a, metadata: { replyTo: `q${i}` } },
+    ]);
+    const conversationContext = chatService._buildConversationContext(history, item.q);
+    const stats = {};
+    const searched = await rewriteFollowup({ question: item.q, conversationContext, stats }); // as the app does
+    const chunks = await search(searched);
     const found = locate(evidence, chunks);
     const row = {
       type: item.type,
@@ -135,14 +143,11 @@ beforeAll(async () => {
       topScore: chunks.length ? chunks[0].score : 0,
       scoresTopK: chunks.slice(0, K).map(c => c.score),
     };
+    if (history.length) Object.assign(row, { searched, rewrite: stats.rewrite, rewriteMs: stats.rewriteMs });
     if (item.standalone) row.standaloneRank = worstRank(locate(evidence, await search(item.standalone)));
     if (ANSWERS) {
-      const history = (item.history || []).flatMap(([q, a], i) => [
-        { id: `q${i}`, role: 'user', content: q },
-        { id: `a${i}`, role: 'assistant', content: a, metadata: { replyTo: `q${i}` } },
-      ]);
       const { answer } = await ragService.answerQuestion({
-        organizationId: orgId, question: item.q, conversationContext: chatService._buildConversationContext(history, item.q),
+        organizationId: orgId, question: item.q, conversationContext,
       });
       Object.assign(row, { answer }, scoreAnswer(item, answer));
     }
@@ -158,7 +163,7 @@ beforeAll(async () => {
     mode: LIVE ? 'live' : 'offline-word-overlap',
     settings: {
       embedding: embeddingService.version, llm: llmService.model, topK: K,
-      scoreThreshold: env.RAG_SCORE_THRESHOLD, chunkSize: env.CHUNK_SIZE, chunkOverlap: env.CHUNK_OVERLAP, chunks: storedChunks.length,
+      scoreThreshold: env.RAG_SCORE_THRESHOLD, rewriteFollowups: env.RAG_REWRITE_FOLLOWUPS, chunkSize: env.CHUNK_SIZE, chunkOverlap: env.CHUNK_OVERLAP, chunks: storedChunks.length,
     },
     search: {
       all: searchSummary(answerable),
@@ -190,8 +195,8 @@ afterAll(async () => {
   await pool.end();
 });
 
-test('dataset: 40 questions, and every needed passage is intact in a stored chunk', () => {
-  expect(questions).toHaveLength(40);
+test('dataset: 45 questions, and every needed passage is intact in a stored chunk', () => {
+  expect(questions).toHaveLength(45);
   const missing = questions.flatMap(q => (q.evidence || []).filter(([file, phrase]) =>
     !storedChunks.some(c => c.documentName === file && c.content.includes(phrase))));
   expect(missing).toEqual([]);
@@ -212,6 +217,6 @@ test('scoring: answers and refusals are recognised', () => {
 });
 
 test('search was scored for every answerable question', () => {
-  expect(report.search.all.questions).toBe(33);
+  expect(report.search.all.questions).toBe(36);
   expect(report.search.all.recallAt20).toBeGreaterThanOrEqual(report.search.all.recallAtK);
 });

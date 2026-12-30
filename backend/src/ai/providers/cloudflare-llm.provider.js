@@ -98,6 +98,20 @@ Answer:`;
   }
 
   /**
+   * One short, non-streaming completion without document context (e.g. question rewriting).
+   * `timeoutMs` bounds all attempts together.
+   * @returns {Promise<string>}
+   */
+  async complete({ systemPrompt, userPrompt, maxTokens, timeoutMs }) {
+    const result = await this.client.run(this.model, {
+      messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
+      max_tokens: maxTokens,
+      temperature: 0,
+    }, { operation: 'llm_complete', signal: AbortSignal.timeout(timeoutMs) });
+    return CloudflareLLMProvider.textOf(result).trim();
+  }
+
+  /**
    * Incremental SSE parser. Returns the unconsumed remainder (an incomplete event) so events
    * split across network chunks are reassembled. onData receives each event's joined data.
    */

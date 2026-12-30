@@ -9,6 +9,7 @@
  * @property {(params: {userQuestion: string, contextText: string, systemPrompt?: string, temperature?: number,
  *   signal?: AbortSignal, onToken?: (text: string) => void}) => Promise<{fullAnswer: string, finishReason: 'stop'|'length'}>} generateStream
  *   Rejects with an Error named 'AbortError' when `signal` aborts.
+ * @property {(params: {systemPrompt: string, userPrompt: string, maxTokens: number, timeoutMs: number}) => Promise<string>} complete
  * @property {() => Promise<{status: 'healthy'|'unhealthy', error?: string}>} healthCheck
  *
  * @typedef {object} EmbeddingProvider
@@ -22,7 +23,7 @@
  * @property {() => Promise<{status: 'healthy'|'unhealthy', error?: string}>} healthCheck
  */
 
-const LLM_METHODS = ['generateAnswer', 'generateStream', 'healthCheck'];
+const LLM_METHODS = ['generateAnswer', 'generateStream', 'complete', 'healthCheck'];
 const EMBEDDING_METHODS = ['embedText', 'embedTexts', 'validateInput', 'validateEmbedding', 'healthCheck'];
 
 function assertImplements(provider, methods, name) {

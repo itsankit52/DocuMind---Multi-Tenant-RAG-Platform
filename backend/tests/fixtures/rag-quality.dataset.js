@@ -1,14 +1,14 @@
 /**
- * RAG quality dataset: 40 questions over synthetic documents (no real customer data).
+ * RAG quality dataset: 45 questions over synthetic documents (no real customer data).
  * Used by tests/rag/rag_quality.test.js. Extends rag-eval.dataset.js, whose pages are so short
  * that a whole document fits in one chunk; here most pages fill a chunk of their own, and the
  * agreements and error codes share their wording, so only the exact name or code tells them apart.
  *
  * Question fields
- *   type       direct | identifier | followup | multi | unanswerable
+ *   type       direct | identifier | followup | newtopic | multi | unanswerable
  *   evidence   [[file, phrase]]: every phrase must be in a retrieved chunk of that file
  *   answer     patterns that must ALL match a correct answer (none for unanswerable)
- *   history    earlier turns [question, answer] (followup)
+ *   history    earlier turns [question, answer] (followup, newtopic: a chat that changes subject)
  *   standalone the follow-up written out in full: shows what query rewriting could gain at most
  */
 const base = require('./rag-eval.dataset');
@@ -147,6 +147,14 @@ const questions = [
   { type: 'followup', history: [['Who supplies electricity to our sites?', 'Halvorsen Energy, under agreement VA-2047.'], ['How do we end that agreement?', 'By giving one hundred and eighty days of written notice.']],
     q: 'What is their liability limited to?', standalone: 'What is the liability of Halvorsen Energy limited to?', evidence: [[VA, 'capped at 1,500,000']], answer: [/1[,.\s]?500[,.\s]?000|1\.5 million/i] },
 
+  // The chat moves to another subject: earlier names must not leak into the question
+  { type: 'newtopic', history: [['What is the notice period of VA-2044?', 'One hundred and twenty days of written notice.']],
+    q: 'What causes error GX-4071?', evidence: [[GX, 'retired schema version']], answer: [/retired|schema/i] },
+  { type: 'newtopic', history: [['What is the hotel limit for staff in Japan?', 'The maximum hotel rate is 190 euros per night, including taxes.']],
+    q: 'Where is the assembly point?', evidence: [[FA, 'car park behind the north entrance']], answer: [/car park/i] },
+  { type: 'newtopic', history: [['Who chairs the Helios steering group?', 'Marta Lindqvist.']],
+    q: 'What is the approved budget for the Kestrel project?', evidence: [['eval-projects.pdf', '4.2 million dollars']], answer: [/4\.2/] },
+
   { type: 'multi', q: 'Compare the daily meal allowance in Germany and Japan.', evidence: [[DE, 'meal allowance is 28'], [JP, 'meal allowance is 45']], answer: [/\b28\b/, /\b45\b/] },
   { type: 'multi', q: 'What are the notice periods for Delmont Catering and Ironbridge Legal?', evidence: [[VA, 'giving thirty days'], [VA, 'giving twenty days']], answer: [/thirty|\b30\b/i, /twenty|\b20\b/i] },
   { type: 'multi', q: 'What are the approved budgets of the Kestrel project and the Helios project?', evidence: [['eval-projects.pdf', '4.2 million dollars'], [HE, 'ceiling is 3.9 million']], answer: [/4\.2/, /3\.9/] },
@@ -160,6 +168,8 @@ const questions = [
   { type: 'unanswerable', q: 'What is the phone number of the reception desk?' },
   { type: 'unanswerable', q: 'What is the boiling point of ethanol?' },
   { type: 'unanswerable', q: 'What is the salary of Marta Lindqvist?' },
+  { type: 'unanswerable', history: [['What is the hotel limit for staff in Germany?', 'The maximum hotel rate is 140 euros per night, including taxes.']], q: 'And for Brazil?' },
+  { type: 'unanswerable', history: [['What does agreement VA-2044 cover?', 'VA-2044 covers virtual server hosting by Estrel Cloud.']], q: 'Who signed it?' },
 ];
 
 module.exports = { documents: [...base.documents, ...quality], questions };

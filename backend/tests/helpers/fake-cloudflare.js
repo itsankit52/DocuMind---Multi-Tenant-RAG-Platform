@@ -15,7 +15,8 @@
  *
  * Per-test control: set `fake.llmHandler = async (req, res, body, record) => {...}` (null restores
  * the default), `fake.embeddingHandler` likewise; `fake.requests` records every call and whether
- * the client aborted it.
+ * the client aborted it. Follow-up rewriting is a separate call with its own `fake.rewriteHandler`;
+ * by default it returns the question unchanged, and it never reaches `llmHandler`.
  */
 
 const http = require('http');
@@ -119,11 +120,16 @@ async function streamAnswer(res, answer, { delayMs = 0 } = {}) {
   res.end('data: [DONE]\n\n');
 }
 
+/** The follow-up rewriting call (src/rag/question-rewriter.js). */
+const isRewrite = (body) => Array.isArray(body.messages) && body.messages.length === 2
+  && /Latest question: /.test(String(body.messages[1].content)) && /Rewrite the user's latest question/.test(String(body.messages[0].content));
+
 async function startFakeCloudflare({ port = 0, dimension = 768 } = {}) {
   const fake = {
     requests: [],
     llmHandler: null,
     embeddingHandler: null,
+    rewriteHandler: null,
     accountId: FAKE_ACCOUNT_ID,
     token: FAKE_API_TOKEN,
     models: new Set([EMBEDDING_MODEL, LLM_MODEL]),
@@ -172,6 +178,11 @@ async function startFakeCloudflare({ port = 0, dimension = 768 } = {}) {
             return sendJson(res, 200, ok({ shape: [data.length, fake.dimension], data, pooling: body.pooling || 'mean' }));
           }
 
+          if (isRewrite(body)) {
+            if (fake.rewriteHandler) return await fake.rewriteHandler(req, res, body, record);
+            const same = String(body.messages[1].content).split('Latest question: ').pop();
+            return sendJson(res, 200, ok({ response: same, usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } }));
+          }
           if (fake.llmHandler) return await fake.llmHandler(req, res, body, record);
           const answer = extractiveAnswer(body);
           if (body.stream) return await streamAnswer(res, answer);
@@ -197,6 +208,7 @@ module.exports = {
   streamAnswer,
   fakeEmbedding,
   extractiveAnswer,
+  isRewrite,
   sleep,
   FAKE_ACCOUNT_ID,
   FAKE_API_TOKEN,

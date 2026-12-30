@@ -365,6 +365,8 @@ class ChatStreamService {
         totalMs: msSince(prepared.receivedAt || timing.startedAt),
         prepareMs: prepared.prepareMs,
         groundingMs: timing.groundingMs,
+        rewrite: r.rewrite,
+        rewriteMs: r.rewriteMs,
         queryCache: r.cache,
         encodeMs: r.encodeMs,
         searchMs: r.searchMs,

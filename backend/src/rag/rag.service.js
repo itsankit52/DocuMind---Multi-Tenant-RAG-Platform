@@ -12,6 +12,7 @@
 const env = require('../config/env');
 const retrievalService = require('./retrieval.service');
 const contextService = require('./context.service');
+const { rewriteFollowup } = require('./question-rewriter');
 const llmService = require('../llm/llm.service');
 const auditRepo = require('../repositories/audit.repository');
 const AppError = require('../utils/AppError');
@@ -46,7 +47,12 @@ class RagService {
       throw new AppError('Question is required.', 400);
     }
 
-    const trimmedQuestion = question.trim();
+    // A follow-up is searched and answered as a full question; without history it is unchanged.
+    // Checked first, so an invalid question or scope never costs an LLM call.
+    retrievalService.validateDocumentScope(documentIds);
+    const trimmedQuestion = await rewriteFollowup({
+      question: retrievalService.validateQuestion(question), conversationContext, stats,
+    });
     const effectiveTopK = topK || env.RAG_TOP_K || 5;
 
     // Step 1: Retrieve tenant-isolated document chunks with two-stage verification

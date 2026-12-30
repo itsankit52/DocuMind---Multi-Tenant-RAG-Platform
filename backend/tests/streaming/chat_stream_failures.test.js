@@ -25,6 +25,7 @@ const DocumentProcessor = require('../../src/workers/processor');
 const { streamRegistry } = require('../../src/sse/sse-session');
 const { createTestPdf } = require('../fixtures/document.fixtures');
 const h = require('./stream.helpers');
+const { isRewrite } = require('../helpers/fake-cloudflare');
 
 jest.setTimeout(90000);
 
@@ -290,7 +291,8 @@ describe('3. Cancellation, timeout, size limit and shutdown', () => {
         }, 20000);
       });
 
-      const record = fake.requests[requestsBefore];
+      // This conversation has history, so a follow-up rewriting call comes first
+      const record = fake.requests.slice(requestsBefore).find(r => !isRewrite(r.body));
       expect(await h.waitFor(() => record.aborted, 5000)).toBe(true);
       expect(await h.waitFor(() => streamRegistry.activeCount() === 0, 5000)).toBe(true);
       expect(await h.waitFor(async () => (await h.auditActions(convA))

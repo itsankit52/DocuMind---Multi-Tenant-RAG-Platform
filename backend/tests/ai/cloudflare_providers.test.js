@@ -298,7 +298,7 @@ describe('4. Health check (metadata only, no inference)', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 describe('5. Interfaces and environment validation', () => {
   it('provider contract checks report missing methods', () => {
-    expect(() => assertLLMProvider({ generateAnswer() {} })).toThrow(/generateStream, healthCheck/);
+    expect(() => assertLLMProvider({ generateAnswer() {} })).toThrow(/generateStream, complete, healthCheck/);
     expect(() => assertEmbeddingProvider({})).toThrow(/embedText/);
     expect(assertLLMProvider(newLLM())).toBeTruthy();
     expect(assertEmbeddingProvider(newEmbedder())).toBeTruthy();
